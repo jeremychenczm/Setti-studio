@@ -1,10 +1,12 @@
 export { BrandMark } from "./BrandMark";
 export { Button } from "./Button";
 export { Card } from "./Card";
-export { Chip, type Tone } from "./Chip";
+export { Chip, Dot, type Tone } from "./Chip";
 export { cx } from "./cx";
-export { Drawer } from "./Drawer";
+export { Dialog } from "./Dialog";
 export { EmptyState } from "./EmptyState";
 export { Field, Input, Select, Textarea } from "./Field";
 export { Menu, type MenuItem } from "./Menu";
 export { PageHeader } from "./PageHeader";
+export { Popover } from "./Popover";
+export { Tabs } from "./Tabs";

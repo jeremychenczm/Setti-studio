@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { cx } from "./cx";
+import { useDismiss } from "./useDismiss";
 
 export interface MenuItem {
   label: string;
@@ -21,22 +22,7 @@ export function Menu({ items, label = "More actions", trigger, header, align = "
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: MouseEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onPointer);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useDismiss(root, open, setOpen);
 
   return (
     <div ref={root} className={cx("relative", trigger ? "block" : "inline-block")}>

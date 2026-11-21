@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { FolderOpen } from "lucide-react";
-import { Button, Card, Chip, Drawer, EmptyState, Field, Input, Menu, PageHeader, Select, Textarea } from "../shared/ui";
+import { Button, Card, Chip, Dialog, EmptyState, Field, Input, Menu, PageHeader, Select, Textarea } from "../shared/ui";
 
 /** Development-only page listing every base component (/dev/ui). */
 export function UiCatalog() {
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
 
   return (
     <main className="mx-auto max-w-3xl space-y-10 p-8">
@@ -56,26 +56,27 @@ export function UiCatalog() {
       </section>
 
       <section className="space-y-3">
-        <h2 className="font-semibold">Menu and drawer</h2>
+        <h2 className="font-semibold">Menu and dialog</h2>
         <div className="flex items-center gap-3">
           <Menu items={[{ label: "Rename", onSelect: () => {} }, { label: "Archive", onSelect: () => {}, danger: true }]} />
-          <Button onClick={() => setDrawerOpen(true)}>Open drawer</Button>
+          <Button onClick={() => setDialogOpen(true)}>Open dialog</Button>
         </div>
-        <Drawer
-          open={drawerOpen}
-          title="New project"
-          onClose={() => setDrawerOpen(false)}
-          footer={
-            <>
-              <Button onClick={() => setDrawerOpen(false)}>Cancel</Button>
-              <Button variant="primary">Create project</Button>
-            </>
-          }
-        >
-          <Field label="Project name">
-            <Input autoFocus />
-          </Field>
-        </Drawer>
+        {dialogOpen && (
+          <Dialog
+            title="New project"
+            onClose={() => setDialogOpen(false)}
+            footer={
+              <>
+                <Button onClick={() => setDialogOpen(false)}>Cancel</Button>
+                <Button variant="primary">Create project</Button>
+              </>
+            }
+          >
+            <Field label="Project name">
+              <Input autoFocus />
+            </Field>
+          </Dialog>
+        )}
       </section>
 
       <section className="space-y-3">

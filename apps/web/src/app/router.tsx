@@ -3,7 +3,9 @@ import { CreateStudio } from "../features/auth/CreateStudio";
 import { RequireStudio } from "../features/auth/RequireStudio";
 import { SignIn } from "../features/auth/SignIn";
 import { SignUp } from "../features/auth/SignUp";
-import { OverviewPlaceholder, ProjectsPlaceholder, SettingsPlaceholder } from "./placeholders";
+import { ProjectList } from "../features/projects/ProjectList";
+import { ProjectOverview } from "../features/projects/ProjectOverview";
+import { SettingsPlaceholder } from "./placeholders";
 import { ProjectLayout, SettingsLayout, StudioLayout } from "./shell/layouts";
 
 const devRoutes: RouteObject[] = import.meta.env.DEV
@@ -18,8 +20,8 @@ export const router = createBrowserRouter([
     element: <RequireStudio />,
     children: [
       { path: "/", element: <Navigate to="/projects" replace /> },
-      { element: <StudioLayout />, children: [{ path: "/projects", Component: ProjectsPlaceholder }] },
-      { path: "/projects/:projectId", element: <ProjectLayout />, children: [{ index: true, Component: OverviewPlaceholder }] },
+      { element: <StudioLayout />, children: [{ path: "/projects", Component: ProjectList }] },
+      { path: "/projects/:projectId", element: <ProjectLayout />, children: [{ index: true, Component: ProjectOverview }] },
       {
         path: "/settings",
         element: <SettingsLayout />,

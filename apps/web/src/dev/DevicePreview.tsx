@@ -63,7 +63,8 @@ export function DevicePreview({ children }: { children: ReactNode }) {
         children
       )}
 
-      <div className="fixed bottom-4 right-4 z-50 flex items-center gap-1 rounded-full border border-line bg-surface p-1 shadow-lg">
+      {/* Above menus (z-30) but under dialogs (z-40), so it never covers a dialog's buttons. */}
+      <div className="fixed bottom-4 right-4 z-[35] flex items-center gap-1 rounded-full border border-line bg-surface p-1 shadow-lg">
         <span className="px-2 text-[11px] text-muted">Preview</span>
         <PreviewButton active={mode === "web"} onClick={() => choose("web")} label="Web">
           <Monitor size={14} />

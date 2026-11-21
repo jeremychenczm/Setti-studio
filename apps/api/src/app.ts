@@ -6,6 +6,7 @@ import { Health } from "@setti/contracts";
 import { registerErrorHandler } from "./shared/errors.js";
 import { registerAuthHandler } from "./shared/auth/index.js";
 import { studioRoutes } from "./modules/studio/index.js";
+import { projectRoutes } from "./modules/projects/index.js";
 
 export async function buildApp() {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } }).withTypeProvider<ZodTypeProvider>();
@@ -27,6 +28,7 @@ export async function buildApp() {
 
   registerAuthHandler(app);
   await app.register(studioRoutes);
+  await app.register(projectRoutes);
 
   return app;
 }

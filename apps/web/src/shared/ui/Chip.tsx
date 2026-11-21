@@ -13,10 +13,12 @@ const dots: Record<Tone, string> = {
   brand: "bg-brand",
 };
 
+export const Dot = ({ tone }: { tone: Tone }) => <span className={cx("h-2 w-2 shrink-0 rounded-[2px]", dots[tone])} />;
+
 export function Chip({ tone = "neutral", dot = false, children }: { tone?: Tone; dot?: boolean; children: ReactNode }) {
   return (
     <span className="inline-flex h-6 items-center gap-1.5 rounded-ui border border-line bg-surface px-2 text-[12px] font-medium text-ink">
-      {dot && <span className={cx("h-2 w-2 rounded-[2px]", dots[tone])} />}
+      {dot && <Dot tone={tone} />}
       {children}
     </span>
   );

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { CalendarDays, ChevronDown } from "lucide-react";
+import type { Project } from "@setti/contracts";
 import { dateRange } from "../../shared/format";
 import { Button, Chip, Popover } from "../../shared/ui";
 import { DateFields, readDates } from "./ProjectFields";
 
-type Range = { startsOn: string | null; endsOn: string | null };
-type Dated = Range & { version: number };
+type Range = Pick<Project, "startsOn" | "endsOn">;
+type Dated = Pick<Project, "startsOn" | "endsOn" | "version">;
 
 /** The project's dates as a chip; saving the popover saves them right away. */
 export function DateRangeChip({ project, disabled, onChange }: { project: Dated; disabled?: boolean; onChange: (changes: Dated) => void }) {

@@ -94,14 +94,10 @@ function ProjectRow({ project }: { project: Project }) {
     <li className="flex items-center gap-3 px-4 py-3">
       <Link to={`/projects/${project.id}`} className="min-w-0 flex-1">
         <p className="truncate font-medium">{project.name}</p>
-        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[13px] text-muted">
-          <span className="inline-flex items-center gap-1.5 text-ink">
-            <Dot tone={status.tone} />
-            {status.label}
-          </span>
-          {details.map((detail) => (
-            <span key={detail} className="before:mr-2 before:content-['·']">{detail}</span>
-          ))}
+        <p className="mt-0.5 flex items-center gap-1.5 text-[13px] text-muted">
+          <Dot tone={status.tone} />
+          <span className="text-ink">{status.label}</span>
+          <span className="truncate">· {details.join(" · ")}</span>
         </p>
       </Link>
       <Menu

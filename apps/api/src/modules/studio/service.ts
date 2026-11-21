@@ -4,7 +4,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { eq } from "drizzle-orm";
 import type { Me, Studio, StudioRole } from "@setti/contracts";
 import { db } from "../../shared/db/client.js";
-import { auth, currentStudio, currentUser, studios } from "../../shared/auth/index.js";
+import { auth, currentStudio, currentUser, requireStudio, studios, users } from "../../shared/auth/index.js";
 import { unauthorized } from "../../shared/errors.js";
 
 /** Create a studio owned by the signed-in user; this session switches to it. */
@@ -27,4 +27,18 @@ export async function me(request: FastifyRequest, reply: FastifyReply): Promise<
     user: { id: user.userId, name: user.name, email: user.email },
     studio: studio && row ? { id: studio.studioId, name: row.name, role: studio.role as StudioRole } : null,
   };
+}
+
+export async function renameMe(request: FastifyRequest, reply: FastifyReply, name: string): Promise<Me> {
+  const user = await currentUser(request);
+  if (!user) throw unauthorized();
+  await db.update(users).set({ name }).where(eq(users.id, user.userId));
+  return me(request, reply);
+}
+
+/** M1 studios have only an owner, so anyone in the studio may rename it; roles come with team members. */
+export async function renameStudio(request: FastifyRequest, name: string): Promise<Studio> {
+  const studio = await requireStudio(request);
+  await db.update(studios).set({ name }).where(eq(studios.id, studio.studioId));
+  return { id: studio.studioId, name, role: studio.role as StudioRole };
 }

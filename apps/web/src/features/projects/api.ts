@@ -1,11 +1,11 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Project, ProjectPage, type CreateProject, type UpdateProject } from "@setti/contracts";
+import { Project, ProjectPage, type CreateProject, type ListProjectsQuery, type UpdateProject } from "@setti/contracts";
 import { api } from "../../shared/api/client";
 
 export interface ListOptions {
   archived: boolean;
   search: string;
-  sort: "updated" | "name";
+  sort: NonNullable<ListProjectsQuery["sort"]>;
 }
 
 const listKey = ["projects"];

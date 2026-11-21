@@ -13,6 +13,16 @@ export const Me = z.object({
 });
 export type Me = z.infer<typeof Me>;
 
+const name = z.string().trim().min(1).max(80);
+
 /** POST /api/studios */
-export const CreateStudio = z.object({ name: z.string().trim().min(1).max(80) });
+export const CreateStudio = z.object({ name });
 export type CreateStudio = z.infer<typeof CreateStudio>;
+
+/** PATCH /api/studio: renames the studio this session works in. */
+export const UpdateStudio = z.object({ name });
+export type UpdateStudio = z.infer<typeof UpdateStudio>;
+
+/** PATCH /api/me */
+export const UpdateMe = z.object({ name });
+export type UpdateMe = z.infer<typeof UpdateMe>;

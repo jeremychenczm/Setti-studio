@@ -10,8 +10,9 @@ const MODULES = ["studio", "contacts", "projects", "items", "portal", "payments"
 
 const restrict = (patterns) => ({ "no-restricted-imports": ["error", { patterns }] });
 
-// A later config replaces a rule instead of merging it, so every API config repeats this pattern.
+// A later config replaces a rule instead of merging it, so every API config repeats NO_WEB and every web config NO_API.
 const NO_WEB = { group: ["**/apps/web/**", "**/web/src/**", "@setti/web", "@setti/web/*"], message: "The API must not depend on the web app." };
+const NO_API = { group: ["**/apps/api/**", "**/api/src/**", "**/api/dist/**", "@setti/api", "@setti/api/*"], message: "The web app talks to the API only over HTTP; share types through @setti/contracts." };
 
 function moduleRules(name, index, { schemaFile }) {
   const right = MODULES.slice(index + 1).map((other) => ({
@@ -30,7 +31,16 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   {
     files: ["apps/web/**/*.{ts,tsx}"],
-    rules: restrict([{ group: ["**/apps/api/**", "**/api/src/**", "**/api/dist/**", "@setti/api", "@setti/api/*"], message: "The web app talks to the API only over HTTP; share types through @setti/contracts." }]),
+    rules: restrict([NO_API]),
+  },
+  // Web layers: app (routes, shell) → features → shared. A feature uses another feature only through its api.ts.
+  {
+    files: ["apps/web/src/features/**/*.{ts,tsx}"],
+    rules: restrict([NO_API, { group: ["**/app/**"], message: "Features must not depend on the app wiring (routes, shell)." }]),
+  },
+  {
+    files: ["apps/web/src/shared/**/*.{ts,tsx}"],
+    rules: restrict([NO_API, { group: ["**/features/**", "**/app/**"], message: "shared/ must not depend on features or the app wiring." }]),
   },
   {
     files: ["packages/contracts/**/*.ts"],

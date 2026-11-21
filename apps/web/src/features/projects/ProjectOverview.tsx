@@ -53,7 +53,7 @@ function Overview({ project }: { project: Project }) {
 
       <section className="mt-8">
         <h2 className="text-[13px] font-medium text-muted">Scope</h2>
-        <p className="mt-1 whitespace-pre-wrap">{project.scope || <span className="text-muted">No scope yet. Use Edit details to describe the work.</span>}</p>
+        <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{project.scope || <span className="text-muted">No scope yet. Use Edit details to describe the work.</span>}</p>
       </section>
 
       {editing && <EditDetailsDialog project={project} onClose={() => setEditing(false)} />}

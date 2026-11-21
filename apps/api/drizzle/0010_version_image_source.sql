@@ -1,0 +1,1 @@
+ALTER TABLE "portal_version_images" ADD COLUMN "source_image_id" uuid;

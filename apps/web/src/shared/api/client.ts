@@ -17,6 +17,17 @@ export async function api<T extends z.ZodType>(path: string, schema: T, options:
     headers: hasBody ? { "content-type": "application/json" } : undefined,
     body: hasBody ? JSON.stringify(options.body) : undefined,
   });
+  return answer(response, schema);
+}
+
+/** Send one file as multipart form data (the browser sets the boundary). */
+export async function upload<T extends z.ZodType>(path: string, schema: T, file: File): Promise<z.infer<T>> {
+  const form = new FormData();
+  form.append("file", file);
+  return answer(await fetch(`/api${path}`, { method: "POST", credentials: "include", body: form }), schema);
+}
+
+async function answer<T extends z.ZodType>(response: Response, schema: T): Promise<z.infer<T>> {
   const body: unknown = response.status === 204 ? undefined : await response.json();
   if (!response.ok) {
     const error = ApiError.safeParse(body);

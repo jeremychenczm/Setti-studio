@@ -1,0 +1,1 @@
+ALTER TABLE "portal_decisions" ADD COLUMN "carried_from" integer;

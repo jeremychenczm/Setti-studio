@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { page, PageQuery } from "./common.js";
+import { Currency } from "./money.js";
 
 export const ProjectStatus = z.enum(["planned", "active", "on_hold", "completed", "cancelled"]);
 export type ProjectStatus = z.infer<typeof ProjectStatus>;
@@ -13,6 +14,9 @@ export const Project = z.object({
   status: ProjectStatus,
   startsOn: z.iso.date().nullable(),
   endsOn: z.iso.date().nullable(),
+  currency: Currency,
+  /** Basis points: 3000 is 30%. */
+  defaultMarkupBps: z.number().int(),
   archivedAt: z.iso.datetime().nullable(),
   /** Send it back with every change; a stale one gets 409. */
   version: z.number().int(),
@@ -28,6 +32,8 @@ const fields = {
   status: ProjectStatus,
   startsOn: z.iso.date().nullable(),
   endsOn: z.iso.date().nullable(),
+  currency: Currency,
+  defaultMarkupBps: z.number().int().min(0).max(100_000),
 };
 
 const DATE_ORDER = "The end date can't be before the start date.";
@@ -43,6 +49,8 @@ export const CreateProject = z
     status: fields.status.default("planned"),
     startsOn: fields.startsOn.default(null),
     endsOn: fields.endsOn.default(null),
+    currency: fields.currency.default("USD"),
+    defaultMarkupBps: fields.defaultMarkupBps.default(0),
   })
   .refine(datesInOrder, { message: DATE_ORDER, path: ["endsOn"] });
 export type CreateProject = z.input<typeof CreateProject>;

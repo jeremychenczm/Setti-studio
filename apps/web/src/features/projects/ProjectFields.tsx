@@ -1,10 +1,12 @@
-import { useState } from "react";
-import type { Project } from "@setti/contracts";
-import { Field, Input, Textarea } from "../../shared/ui";
+import { useEffect, useRef, useState } from "react";
+import { CalendarDays } from "lucide-react";
+import { Currency, type Project } from "@setti/contracts";
+import { dateRange } from "../../shared/format";
+import { Field, Input, Label, RangeCalendar, Select, Textarea, type DayRange } from "../../shared/ui";
 
-type Details = Pick<Project, "name" | "clientName" | "scope">;
+type Details = Pick<Project, "name" | "clientName" | "scope" | "currency" | "defaultMarkupBps">;
 
-/** Name, client and scope: the fields of both the new-project and the edit-details dialogs. */
+/** Name, client, scope and pricing defaults: the fields of both the new-project and the edit-details dialogs. */
 export function DetailFields({ project }: { project?: Details }) {
   return (
     <>
@@ -17,6 +19,16 @@ export function DetailFields({ project }: { project?: Details }) {
       <Field label="Scope" hint="What this project covers, in a sentence or two.">
         <Textarea name="scope" maxLength={500} defaultValue={project?.scope} placeholder="Living room and kitchen: furniture, lighting and new joinery." />
       </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Currency" hint="Locked once items have prices.">
+          <Select name="currency" defaultValue={project?.currency ?? "USD"}>
+            {Currency.options.map((code) => <option key={code} value={code}>{code}</option>)}
+          </Select>
+        </Field>
+        <Field label="Default markup (%)" hint="Applied when an item gets a cost but no price.">
+          <Input name="defaultMarkup" type="number" min={0} max={1000} step={0.1} required defaultValue={(project?.defaultMarkupBps ?? 0) / 100} />
+        </Field>
+      </div>
     </>
   );
 }
@@ -25,26 +37,44 @@ export const readDetails = (form: FormData): Details => ({
   name: String(form.get("name")),
   clientName: String(form.get("clientName")),
   scope: String(form.get("scope")),
+  currency: Currency.parse(form.get("currency")),
+  defaultMarkupBps: Math.round(Number(form.get("defaultMarkup")) * 100),
 });
 
 /** Only the fields edited since the form opened, so a save never re-sends (and overwrites) the others. */
 export function changedDetails(form: FormData, opened: Details): Partial<Details> {
-  const entries = Object.entries(readDetails(form)) as Array<[keyof Details, string]>;
-  return Object.fromEntries(entries.filter(([key, value]) => value.trim() !== opened[key]));
+  const entries = Object.entries(readDetails(form)) as Array<[keyof Details, string | number]>;
+  return Object.fromEntries(entries.filter(([key, value]) => (typeof value === "string" ? value.trim() : value) !== opened[key]));
 }
 
-/** Start and end dates; the browser won't let the end come before the start. */
-export function DateFields({ startsOn = null, endsOn = null }: { startsOn?: string | null; endsOn?: string | null }) {
-  const [start, setStart] = useState(startsOn ?? "");
-  const [end, setEnd] = useState(endsOn ?? "");
+/** The new project's dates: a summary that opens a calendar below it. Hidden inputs carry the days to the form. */
+export function DateFields() {
+  const [range, setRange] = useState<DayRange>({ from: null, to: null });
+  const [open, setOpen] = useState(false);
+  const calendar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open) calendar.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
+
   return (
-    <div className="grid grid-cols-2 gap-3">
-      <Field label="Start date">
-        <Input type="date" name="startsOn" value={start} max={end || undefined} onChange={(event) => setStart(event.target.value)} />
-      </Field>
-      <Field label="End date">
-        <Input type="date" name="endsOn" value={end} min={start || undefined} onChange={(event) => setEnd(event.target.value)} />
-      </Field>
+    <div>
+      <Label>Dates</Label>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex h-9 w-full items-center gap-2 rounded-ui border border-line bg-surface px-3 text-left hover:bg-canvas"
+      >
+        <CalendarDays size={14} className="text-muted" />
+        {dateRange(range.from, range.to) ?? <span className="text-muted">Add dates</span>}
+      </button>
+      {open && (
+        <div ref={calendar} className="mt-2 flex justify-center">
+          <RangeCalendar from={range.from} to={range.to} onChange={setRange} />
+        </div>
+      )}
+      <input type="hidden" name="startsOn" value={range.from ?? ""} />
+      <input type="hidden" name="endsOn" value={range.to ?? ""} />
     </div>
   );
 }

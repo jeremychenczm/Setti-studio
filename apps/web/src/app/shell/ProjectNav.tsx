@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { ArrowLeft, LayoutDashboard } from "lucide-react";
+import { ArrowLeft, Boxes, FileCheck2, LayoutDashboard, UserRound } from "lucide-react";
 import { Menu, type MenuItem } from "../../shared/ui";
 import { NavItem } from "../../shared/ui/shell";
 
@@ -19,6 +19,9 @@ export function ProjectNav({ projectId, projectName, actions = [] }: { projectId
       </div>
       <nav className="mt-3 flex flex-col gap-0.5 px-3">
         <NavItem to={`/projects/${projectId}`} icon={LayoutDashboard} end>Overview</NavItem>
+        <NavItem to={`/projects/${projectId}/items`} icon={Boxes}>Items</NavItem>
+        <NavItem to={`/projects/${projectId}/approvals`} icon={FileCheck2}>Approvals</NavItem>
+        <NavItem to={`/projects/${projectId}/client`} icon={UserRound}>Client</NavItem>
       </nav>
     </>
   );

@@ -39,5 +39,5 @@ export const auth = betterAuth({
       },
     },
   },
-  plugins: [organization({ allowUserToCreateOrganization: true, creatorRole: "owner" }), bearer({ requireSignature: true })],
+  plugins: [organization({ allowUserToCreateOrganization: true, creatorRole: "owner", disableOrganizationDeletion: true }), bearer({ requireSignature: true })],
 });

@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, ilike, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
-import type { CreateProject, ListProjectsQuery, Project, ProjectPage, ProjectStatus, UpdateProject } from "@setti/contracts";
+import type { CreateProject, Currency, ListProjectsQuery, Project, ProjectPage, ProjectStatus, UpdateProject } from "@setti/contracts";
 import { db } from "../../shared/db/client.js";
 import { conflict, notFound } from "../../shared/errors.js";
 import { projects } from "./schema.js";
@@ -15,6 +15,8 @@ const toProject = (row: Row): Project => ({
   status: row.status as ProjectStatus,
   startsOn: row.startsOn,
   endsOn: row.endsOn,
+  currency: row.currency as Currency,
+  defaultMarkupBps: row.defaultMarkupBps,
   archivedAt: row.archivedAt?.toISOString() ?? null,
   version: row.version,
   createdAt: row.createdAt.toISOString(),
@@ -57,13 +59,27 @@ export async function createProject(studioId: string, input: z.output<typeof Cre
   return toProject(row!);
 }
 
-/** Apply the fields sent, only if nobody changed the project since `version`. */
+export type ProjectChanges = Omit<z.output<typeof UpdateProject>, "version">;
+type UpdateCheck = (studioId: string, current: Project, changes: ProjectChanges) => Promise<void>;
+const updateChecks = new Set<UpdateCheck>();
+
+/**
+ * Lets a module further right veto a project change it depends on (items: no currency change once
+ * items have prices) without projects knowing about it. A check throws an AppError to refuse.
+ * Registered once in app.ts; a Set, so building the app twice (tests) doesn't run a check twice.
+ */
+export function beforeProjectUpdate(check: UpdateCheck) {
+  updateChecks.add(check);
+}
+
+/** Apply the fields sent, only if nobody changed the project since `version` and every check agrees. */
 export async function updateProject(studioId: string, id: string, { version, ...changes }: z.output<typeof UpdateProject>): Promise<Project> {
+  const current = await getProject(studioId, id); // 404 when it isn't this studio's project
+  for (const check of updateChecks) await check(studioId, current, changes);
   const [row] = await db.update(projects).set({ ...changes, ...touched })
     .where(and(inStudio(studioId, id), eq(projects.version, version))).returning();
-  if (row) return toProject(row);
-  await getProject(studioId, id); // 404 when it isn't this studio's project
-  throw conflict("This project changed since you opened it. Reload and try again.");
+  if (!row) throw conflict("This project changed since you opened it. Reload and try again.");
+  return toProject(row);
 }
 
 /** Archiving an archived project (or restoring an active one) changes nothing and returns it as it is. */

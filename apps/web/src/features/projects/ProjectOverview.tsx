@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { Archive, Pencil } from "lucide-react";
 import type { Project } from "@setti/contracts";
 import { ApiRequestError } from "../../shared/api/client";
-import { relativeTime } from "../../shared/format";
+import { formatMoney, formatPercent, relativeTime } from "../../shared/format";
+import { useItems } from "../items/api";
 import { Button, Dialog, PageHeader } from "../../shared/ui";
 import { useProject, useReloadProject, useSetArchived, useUpdateProject } from "./api";
 import { DateRangeChip } from "./DateRangeChip";
@@ -56,6 +57,13 @@ function Overview({ project }: { project: Project }) {
         <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{project.scope || <span className="text-muted">No scope yet. Use Edit details to describe the work.</span>}</p>
       </section>
 
+      <section className="mt-6">
+        <h2 className="text-[13px] font-medium text-muted">Pricing</h2>
+        <p className="mt-1">{project.currency} · Default markup {formatPercent(project.defaultMarkupBps)}</p>
+      </section>
+
+      <ItemsSummary project={project} />
+
       {editing && <EditDetailsDialog project={project} onClose={() => setEditing(false)} />}
     </>
   );
@@ -97,7 +105,7 @@ function EditDetailsDialog({ project, onClose }: { project: Project; onClose: ()
 /** A failed save. When someone else changed the project first (409), offer to load their version. */
 function SaveError({ error, projectId, onReloaded }: { error: Error; projectId: string; onReloaded: () => void }) {
   const reload = useReloadProject();
-  const stale = error instanceof ApiRequestError && error.status === 409;
+  const stale = error instanceof ApiRequestError && error.code === "conflict";
   return (
     <p className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-danger">
       {error.message}
@@ -114,5 +122,21 @@ function SaveError({ error, projectId, onReloaded }: { error: Error; projectId: 
         </Button>
       )}
     </p>
+  );
+}
+
+/** The one number most people open a project for, and the way to the list behind it. */
+function ItemsSummary({ project }: { project: Project }) {
+  const summary = useItems(project.id, false).data?.summary;
+  if (!summary) return null;
+  return (
+    <section className="mt-6">
+      <h2 className="text-[13px] font-medium text-muted">Items</h2>
+      <p className="mt-1">
+        {summary.count === 0 ? "No items yet" : `${summary.count} ${summary.count === 1 ? "item" : "items"} · Client total ${formatMoney(summary.clientTotal, project.currency)}`}
+        {" · "}
+        <Link to={`/projects/${project.id}/items`} className="underline">{summary.count === 0 ? "Add the first item" : "Open items"}</Link>
+      </p>
+    </section>
   );
 }

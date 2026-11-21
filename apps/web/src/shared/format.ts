@@ -1,4 +1,15 @@
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+
+/** "$1,234.50" in the project's currency, from integer cents. */
+export const formatMoney = (cents: number, currency: string) =>
+  new Intl.NumberFormat("en", { style: "currency", currency }).format(cents / 100);
+
+const quantity = new Intl.NumberFormat("en", { maximumFractionDigits: 3 });
+/** "2.5", "1,200" */
+export const formatQuantity = (value: number) => quantity.format(value);
+
+/** "30%" or "12.5%" from basis points. */
+export const formatPercent = (bps: number) => `${Number((bps / 100).toFixed(1))}%`;
 const STEPS: Array<[Intl.RelativeTimeFormatUnit, number]> = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]];
 
 /** "2 hours ago", "yesterday", "just now". */

@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router";
 import { ChevronsUpDown, FolderOpen, Settings } from "lucide-react";
 import { useMe, useSignOut } from "../../features/auth/api";
+import { usePortalProjects } from "../../features/portal/api";
 import { Menu } from "../../shared/ui";
 import { NavItem } from "../../shared/ui/shell";
 
@@ -9,6 +10,7 @@ export function StudioNav() {
   const me = useMe().data;
   const navigate = useNavigate();
   const signOut = useSignOut();
+  const portal = usePortalProjects();
   if (!me?.studio) return null;
 
   return (
@@ -20,6 +22,7 @@ export function StudioNav() {
           header={me.user.email}
           items={[
             { label: "Settings", onSelect: () => navigate("/settings") },
+            ...(portal.data?.length ? [{ label: "Client portal", onSelect: () => navigate("/portal") }] : []),
             { label: "Sign out", onSelect: signOut },
           ]}
           trigger={

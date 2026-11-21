@@ -1,15 +1,24 @@
 import Fastify from "fastify";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
+import multipart from "@fastify/multipart";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { Health } from "@setti/contracts";
+import { Health, IMAGE_MAX_BYTES } from "@setti/contracts";
 import { registerErrorHandler } from "./shared/errors.js";
 import { registerAuthHandler } from "./shared/auth/index.js";
 import { studioRoutes } from "./modules/studio/index.js";
-import { projectRoutes } from "./modules/projects/index.js";
+import { beforeProjectUpdate, projectRoutes } from "./modules/projects/index.js";
+import { currencyLock, itemRoutes } from "./modules/items/index.js";
+import { portalRoutes } from "./modules/portal/index.js";
 
 export async function buildApp() {
-  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } }).withTypeProvider<ZodTypeProvider>();
+  const app = Fastify({
+    logger: {
+      level: process.env.LOG_LEVEL ?? "info",
+      // Invite links carry a live token in the path; log the route, not the secret.
+      serializers: { req: (request) => ({ method: request.method, url: request.url.replace(/\/invitations\/[^/?]+/, "/invitations/<token>") }) },
+    },
+  }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   registerErrorHandler(app);
@@ -27,8 +36,13 @@ export async function buildApp() {
   }));
 
   registerAuthHandler(app);
+  await app.register(multipart, { limits: { fileSize: IMAGE_MAX_BYTES, files: 1, fields: 5, fieldSize: 1024 } });
   await app.register(studioRoutes);
   await app.register(projectRoutes);
+  await app.register(itemRoutes);
+  await app.register(portalRoutes);
+  // Checks that modules further right put on project changes (DESIGN 6.3, rule 3a).
+  beforeProjectUpdate(currencyLock);
 
   return app;
 }

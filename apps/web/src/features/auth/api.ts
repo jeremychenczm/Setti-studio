@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router";
 import { Me, Studio, type CreateStudio } from "@setti/contracts";
 import { api } from "../../shared/api/client";
 
@@ -23,3 +24,14 @@ export const createStudio = (input: CreateStudio) => api("/studios", Studio, { m
 
 export const meQuery = { queryKey: ["me"], queryFn: () => api("/me", Me) };
 export const useMe = () => useQuery(meQuery);
+
+/** Sign out, forget every cached answer, and go to the sign-in page. */
+export function useSignOut() {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  return async () => {
+    await signOut();
+    queryClient.clear();
+    navigate("/sign-in");
+  };
+}

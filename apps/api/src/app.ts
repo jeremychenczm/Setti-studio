@@ -1,11 +1,24 @@
 import Fastify from "fastify";
-import type { Health } from "@setti/contracts";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
+import { jsonSchemaTransform, serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { Health } from "@setti/contracts";
+import { registerErrorHandler } from "./shared/errors.js";
 
-export function buildApp() {
-  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
+export async function buildApp() {
+  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } }).withTypeProvider<ZodTypeProvider>();
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+  registerErrorHandler(app);
 
-  app.get("/api/health", async (): Promise<Health> => ({
-    ok: true,
+  await app.register(swagger, {
+    openapi: { info: { title: "Setti API", version: "0.1.0" } },
+    transform: jsonSchemaTransform,
+  });
+  await app.register(swaggerUi, { routePrefix: "/docs" });
+
+  app.get("/api/health", { schema: { response: { 200: Health } } }, async () => ({
+    ok: true as const,
     service: "api",
     time: new Date().toISOString(),
   }));

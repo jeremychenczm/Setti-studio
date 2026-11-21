@@ -1,0 +1,32 @@
+/*
+ * Design tokens. Components read these through Tailwind classes; a dark theme only has to redefine them.
+ * Components stay neutral (near-black actions, white surfaces, thin lines). The amber brand color is
+ * for the logo and the odd highlight only, never for regular buttons or controls.
+ */
+:root {
+  --canvas: #f7f6f2;
+  --surface: #ffffff;
+  --rail: #fbfaf6;
+  --ink: #30362d;
+  --muted: #7b7f73;
+  --line: #e7e5db;
+
+  --action: #262622;
+  --action-hover: #3b3b35;
+  --on-action: #ffffff;
+
+  --brand: #ffcc70;
+  --brand-soft: #fff1d6;
+  --brand-ink: #8c5b17;
+
+  --success: #2f7a4f;
+  --success-soft: #e4f2e9;
+  --danger: #b42318;
+  --danger-soft: #fdeceb;
+  --info: #2b5f9e;
+  --info-soft: #e7eff9;
+  --warning: #9a6700;
+  --warning-soft: #fdf3d8;
+
+  --radius: 8px;
+}

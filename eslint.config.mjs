@@ -1,6 +1,51 @@
 import tseslint from "typescript-eslint";
 
+/**
+ * API modules from left to right. A module may import only modules to its left, and only through
+ * their index.js; a schema.ts may also import another module's schema.js, for foreign keys.
+ * Patterns start with ../** so files in a module's subfolders are held to the same rules
+ * (so never name a module's own subfolder after another module).
+ */
+const MODULES = ["studio", "contacts", "projects", "items", "portal", "payments", "procurement", "changes", "messages"];
+
+const restrict = (patterns) => ({ "no-restricted-imports": ["error", { patterns }] });
+
+// A later config replaces a rule instead of merging it, so every API config repeats this pattern.
+const NO_WEB = { group: ["**/apps/web/**", "**/web/src/**", "@setti/web", "@setti/web/*"], message: "The API must not depend on the web app." };
+
+function moduleRules(name, index, { schemaFile }) {
+  const right = MODULES.slice(index + 1).map((other) => ({
+    group: [`../**/${other}`, `../**/${other}/**`],
+    message: `${name} cannot depend on ${other}: dependencies point left only (${MODULES.join(" ← ")}). Use a registered check or let ${other} pull instead.`,
+  }));
+  const left = MODULES.slice(0, index).map((other) => ({
+    group: [`../**/${other}/**`, `!../**/${other}/index.js`, ...(schemaFile ? [`!../**/${other}/schema.js`] : [])],
+    message: `Import ${other} through ../${other}/index.js${schemaFile ? " (schema.ts may also use ../" + other + "/schema.js for foreign keys)" : ""}.`,
+  }));
+  return restrict([NO_WEB, ...right, ...left]);
+}
+
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**"] },
+  { ignores: ["**/dist/**", "**/node_modules/**", "apps/api/drizzle/**"] },
   ...tseslint.configs.recommended,
+  {
+    files: ["apps/web/**/*.{ts,tsx}"],
+    rules: restrict([{ group: ["**/apps/api/**", "**/api/src/**", "**/api/dist/**", "@setti/api", "@setti/api/*"], message: "The web app talks to the API only over HTTP; share types through @setti/contracts." }]),
+  },
+  {
+    files: ["packages/contracts/**/*.ts"],
+    rules: restrict([{ group: ["**/apps/**", "**/api/src/**", "**/web/src/**", "@setti/api", "@setti/web"], message: "Contracts must not depend on an app." }]),
+  },
+  {
+    files: ["apps/api/**/*.ts"],
+    rules: restrict([NO_WEB]),
+  },
+  {
+    files: ["apps/api/src/shared/**/*.ts"],
+    rules: restrict([NO_WEB, { group: ["**/modules/**"], message: "shared/ must not depend on any module." }]),
+  },
+  ...MODULES.flatMap((name, index) => [
+    { files: [`apps/api/src/modules/${name}/**/*.ts`], rules: moduleRules(name, index, { schemaFile: false }) },
+    { files: [`apps/api/src/modules/${name}/schema.ts`], rules: moduleRules(name, index, { schemaFile: true }) },
+  ]),
 );

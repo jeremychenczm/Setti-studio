@@ -4,6 +4,8 @@ import swaggerUi from "@fastify/swagger-ui";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { Health } from "@setti/contracts";
 import { registerErrorHandler } from "./shared/errors.js";
+import { registerAuthHandler } from "./shared/auth/index.js";
+import { studioRoutes } from "./modules/studio/index.js";
 
 export async function buildApp() {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } }).withTypeProvider<ZodTypeProvider>();
@@ -22,6 +24,9 @@ export async function buildApp() {
     service: "api",
     time: new Date().toISOString(),
   }));
+
+  registerAuthHandler(app);
+  await app.register(studioRoutes);
 
   return app;
 }

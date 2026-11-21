@@ -7,7 +7,7 @@ if (existsSync("../../.env")) process.loadEnvFile("../../.env");
 export default defineConfig({
   resolve: { conditions: ["development"] },
   test: {
-    env: { DATABASE_URL: process.env.TEST_DATABASE_URL ?? "" },
+    env: { DATABASE_URL: process.env.TEST_DATABASE_URL ?? "", LOG_LEVEL: "silent" },
     globalSetup: ["./test/global-setup.ts"],
   },
 });

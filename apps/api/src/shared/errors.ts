@@ -10,6 +10,8 @@ export class AppError extends Error {
 }
 
 export const badRequest = (message: string) => new AppError(400, "bad_request", message);
+export const unauthorized = () => new AppError(401, "unauthorized", "Sign in first.");
+export const forbidden = (code: string, message: string) => new AppError(403, code, message);
 export const notFound = (what = "Not found") => new AppError(404, "not_found", what);
 export const conflict = (message: string) => new AppError(409, "conflict", message);
 

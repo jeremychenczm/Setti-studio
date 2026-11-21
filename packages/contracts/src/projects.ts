@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { page, PageQuery } from "./common.js";
+import { page, PageQuery, RecordVersion } from "./common.js";
 import { Currency } from "./money.js";
 
 export const ProjectStatus = z.enum(["planned", "active", "on_hold", "completed", "cancelled"]);
@@ -57,7 +57,7 @@ export type CreateProject = z.input<typeof CreateProject>;
 
 /** PATCH /api/projects/:id — any subset of the fields, plus the version it was read at. */
 export const UpdateProject = z
-  .object({ ...fields, version: z.number().int() })
+  .object({ ...fields, version: RecordVersion })
   .partial()
   .required({ version: true })
   .refine(datesInOrder, { message: DATE_ORDER, path: ["endsOn"] });

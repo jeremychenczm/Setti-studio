@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { Area, Item, ItemList, type CreateItem, type UpdateItem } from "@setti/contracts";
+import { Area, Item, ItemList, LibraryProduct, type AddFromLibrary, type CreateItem, type SaveToLibrary, type UpdateItem } from "@setti/contracts";
 import { api, ApiRequestError } from "../../shared/api/client";
+import { libraryKey } from "../library/api";
 
 const itemsKey = (projectId: string) => ["items", projectId];
 const areasKey = (projectId: string) => ["areas", projectId];
@@ -46,6 +47,25 @@ export function useSetRemoved(projectId: string) {
   return useMutation({
     mutationFn: ({ id, removed }: { id: string; removed: boolean }) => api(`/items/${id}/${removed ? "remove" : "restore"}`, Item, { method: "POST" }),
     onSuccess: refresh,
+  });
+}
+
+/** A library product copied into the project as a product item with no price. */
+export function useAddFromLibrary(projectId: string) {
+  const refresh = useRefresh(projectId);
+  return useMutation({
+    mutationFn: (input: AddFromLibrary) => api(`/projects/${projectId}/items/from-library`, Item, { method: "POST", body: input }),
+    onSuccess: refresh,
+  });
+}
+
+/** A product item copied into the studio's library. */
+export function useSaveToLibrary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ itemId, ...input }: SaveToLibrary & { itemId: string }) => api(`/items/${itemId}/save-to-library`, LibraryProduct, { method: "POST", body: input }),
+    // Refetch even the library lists nobody is looking at, so opening the Library right after shows the new product.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: libraryKey, refetchType: "all" }),
   });
 }
 

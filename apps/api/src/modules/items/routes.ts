@@ -1,8 +1,9 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { Area, AreaInput, CreateItem, IdParams, ImageParams, Item, ItemImage, ItemList, ListItemsQuery, ProjectScopedParams, UpdateItem } from "@setti/contracts";
+import { AddFromLibrary, Area, AreaInput, CreateItem, IdParams, ImageParams, Item, ItemImage, ItemList, LibraryProduct, ListItemsQuery, ProjectScopedParams, SaveToLibrary, UpdateItem } from "@setti/contracts";
 import { badRequest } from "../../shared/errors.js";
 import { requireStudio } from "../../shared/auth/index.js";
+import { addFromLibrary, saveToLibrary } from "./copying.js";
 import { addImage, deleteImage, makeCover, readImage } from "./images.js";
 import { createArea, createItem, deleteArea, getItem, listAreas, listItems, renameArea, setRemoved, updateItem } from "./service.js";
 
@@ -38,6 +39,18 @@ export const itemRoutes: FastifyPluginAsyncZod = async (app) => {
     const { studioId } = await requireStudio(request);
     reply.status(201);
     return createItem(studioId, request.params.projectId, request.body);
+  });
+
+  app.post("/api/projects/:projectId/items/from-library", { schema: { params: ProjectScopedParams, body: AddFromLibrary, response: { 201: Item } } }, async (request, reply) => {
+    const { studioId } = await requireStudio(request);
+    reply.status(201);
+    return addFromLibrary(studioId, request.params.projectId, request.body);
+  });
+
+  app.post("/api/items/:id/save-to-library", { schema: { params: IdParams, body: SaveToLibrary, response: { 201: LibraryProduct } } }, async (request, reply) => {
+    const { studioId } = await requireStudio(request);
+    reply.status(201);
+    return saveToLibrary(studioId, request.params.id, request.body);
   });
 
   app.get("/api/items/:id", { schema: { params: IdParams, response: { 200: Item } } }, async (request) => {

@@ -6,7 +6,7 @@ import tseslint from "typescript-eslint";
  * Patterns start with ../** so files in a module's subfolders are held to the same rules
  * (so never name a module's own subfolder after another module).
  */
-const MODULES = ["studio", "contacts", "projects", "items", "portal", "payments", "procurement", "changes", "messages"];
+const MODULES = ["studio", "contacts", "library", "projects", "items", "portal", "payments", "procurement", "changes", "messages"];
 
 const restrict = (patterns) => ({ "no-restricted-imports": ["error", { patterns }] });
 

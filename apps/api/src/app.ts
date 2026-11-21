@@ -7,6 +7,7 @@ import { Health, IMAGE_MAX_BYTES } from "@setti/contracts";
 import { registerErrorHandler } from "./shared/errors.js";
 import { registerAuthHandler } from "./shared/auth/index.js";
 import { studioRoutes } from "./modules/studio/index.js";
+import { libraryRoutes } from "./modules/library/index.js";
 import { beforeProjectUpdate, projectRoutes } from "./modules/projects/index.js";
 import { currencyLock, itemRoutes } from "./modules/items/index.js";
 import { portalRoutes } from "./modules/portal/index.js";
@@ -38,6 +39,7 @@ export async function buildApp() {
   registerAuthHandler(app);
   await app.register(multipart, { limits: { fileSize: IMAGE_MAX_BYTES, files: 1, fields: 5, fieldSize: 1024 } });
   await app.register(studioRoutes);
+  await app.register(libraryRoutes);
   await app.register(projectRoutes);
   await app.register(itemRoutes);
   await app.register(portalRoutes);

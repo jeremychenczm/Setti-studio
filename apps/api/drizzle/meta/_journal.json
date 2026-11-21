@@ -78,6 +78,20 @@
       "when": 1795260899987,
       "tag": "0010_version_image_source",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795263183180,
+      "tag": "0011_library",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795277175116,
+      "tag": "0012_library_extractions",
+      "breakpoints": true
     }
   ]
 }

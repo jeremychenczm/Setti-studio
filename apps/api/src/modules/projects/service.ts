@@ -2,6 +2,7 @@ import { and, asc, count, desc, eq, ilike, isNotNull, isNull, or, sql } from "dr
 import type { z } from "zod";
 import type { CreateProject, Currency, ListProjectsQuery, Project, ProjectPage, ProjectStatus, UpdateProject } from "@setti/contracts";
 import { db } from "../../shared/db/client.js";
+import { containing } from "../../shared/db/like.js";
 import { conflict, notFound } from "../../shared/errors.js";
 import { projects } from "./schema.js";
 
@@ -32,7 +33,7 @@ const touched = { version: sql`${projects.version} + 1`, updatedAt: sql`now()` }
 const PROJECT_NOT_FOUND = "Project not found.";
 
 export async function listProjects(studioId: string, query: z.output<typeof ListProjectsQuery>): Promise<ProjectPage> {
-  const search = query.search ? `%${query.search}%` : null;
+  const search = query.search ? containing(query.search) : null;
   const where = and(
     eq(projects.studioId, studioId),
     query.archived ? isNotNull(projects.archivedAt) : isNull(projects.archivedAt),

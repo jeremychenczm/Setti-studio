@@ -9,6 +9,7 @@ import { useItemStatuses } from "../portal/api";
 import { useProject } from "../projects/api";
 import { useAreas, useDeleteArea, useItems, useRenameArea, useSetRemoved } from "./api";
 import { EditItemDialog, NewItemDialog } from "./ItemDialog";
+import { SaveToLibraryDialog } from "./LibraryDialogs";
 import { TYPE_ORDER, TYPES } from "../../shared/itemTypes";
 
 type Grouping = "room" | "type" | "none";
@@ -55,7 +56,8 @@ function Items({ project, list, summary, areas, view, onView }: {
 }) {
   const { removed, grouping, type, search } = view;
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<Item | null>(null);
+  const [editing, setEditing] = useState<{ item: Item; note?: string } | null>(null);
+  const [savingToLibrary, setSavingToLibrary] = useState<Item | null>(null);
   const [renaming, setRenaming] = useState<Area | null>(null);
   const deleteArea = useDeleteArea(project.id);
   const statuses = new Map((useItemStatuses(project.id).data ?? []).map((status) => [status.itemId, status]));
@@ -65,7 +67,7 @@ function Items({ project, list, summary, areas, view, onView }: {
   const query = useDebounced(search.trim().toLowerCase());
   const filtered = !removed && type === "all" && query === "";
 
-  const shown = list.filter((item) => (type === "all" || item.type === type) && (query === "" || `${item.name} ${item.description}`.toLowerCase().includes(query)));
+  const shown = list.filter((item) => (type === "all" || item.type === type) && (query === "" || `${item.name} ${item.description} ${Object.values(item.details).join(" ")}`.toLowerCase().includes(query)));
   const groups = groupItems(shown, areas, grouping, { showEmptyRooms: filtered });
   const money = (cents: number) => formatMoney(cents, project.currency);
   const context = { projectId: project.id, currency: project.currency, defaultMarkupBps: project.defaultMarkupBps, areas };
@@ -155,7 +157,7 @@ function Items({ project, list, summary, areas, view, onView }: {
                   <p className="px-4 py-3 text-[13px] text-muted">Nothing in this room yet.</p>
                 ) : (
                   <ul className="divide-y divide-line">
-                    {group.rows.map((row) => <ItemRow key={row.key} row={row} status={statuses.get(row.item.id)} money={money} onEdit={() => setEditing(row.item)} />)}
+                    {group.rows.map((row) => <ItemRow key={row.key} row={row} status={statuses.get(row.item.id)} money={money} onEdit={() => setEditing({ item: row.item })} onSaveToLibrary={() => setSavingToLibrary(row.item)} />)}
                   </ul>
                 )}
               </Card>
@@ -164,8 +166,14 @@ function Items({ project, list, summary, areas, view, onView }: {
         </div>
       )}
 
-      {adding && <NewItemDialog {...context} onClose={() => setAdding(false)} />}
-      {editing && <EditItemDialog {...context} item={editing} onClose={() => setEditing(null)} />}
+      {adding && (
+        <NewItemDialog {...context} onClose={() => setAdding(false)} onAddedFromLibrary={(item) => {
+          setAdding(false);
+          setEditing({ item, note: "Added from your library. Set its rooms, quantity and price here; if you close without saving, it stays in the list unpriced." });
+        }} />
+      )}
+      {editing && <EditItemDialog {...context} item={editing.item} note={editing.note} onClose={() => setEditing(null)} />}
+      {savingToLibrary && <SaveToLibraryDialog item={savingToLibrary} onClose={() => setSavingToLibrary(null)} />}
       {renaming && <RenameRoomDialog projectId={project.id} area={renaming} onClose={() => setRenaming(null)} />}
     </>
   );
@@ -187,7 +195,7 @@ function groupItems(items: Item[], areas: Area[], grouping: Grouping, { showEmpt
     .filter((group) => group.rows.length > 0 || (showEmptyRooms && group.area !== undefined));
 }
 
-function ItemRow({ row, status, money, onEdit }: { row: Row; status?: ItemStatus; money: (cents: number) => string; onEdit: () => void }) {
+function ItemRow({ row, status, money, onEdit, onSaveToLibrary }: { row: Row; status?: ItemStatus; money: (cents: number) => string; onEdit: () => void; onSaveToLibrary: () => void }) {
   const { item } = row;
   const setRemoved = useSetRemoved(item.projectId);
   const removed = item.removedAt !== null;
@@ -213,6 +221,7 @@ function ItemRow({ row, status, money, onEdit }: { row: Row; status?: ItemStatus
         label={`Actions for ${item.name}`}
         items={[
           { label: "Edit", onSelect: onEdit },
+          ...(item.type === "product" && !removed ? [{ label: "Save to library", onSelect: onSaveToLibrary }] : []),
           { label: removed ? "Restore" : "Remove", danger: !removed, onSelect: () => setRemoved.mutate({ id: item.id, removed: !removed }) },
         ]}
       />

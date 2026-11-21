@@ -4,6 +4,9 @@ import { z } from "zod";
 export const ApiError = z.object({ error: z.string(), message: z.string() });
 export type ApiError = z.infer<typeof ApiError>;
 
+/** The version an edit was read at; a stale one gets 409. Postgres integer range, so a huge one is a 400, not a 500. */
+export const RecordVersion = z.int32();
+
 export const PageQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),

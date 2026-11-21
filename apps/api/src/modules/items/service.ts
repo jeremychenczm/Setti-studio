@@ -1,12 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { and, asc, count, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { DETAILS_BY_TYPE, priceFromMarkup, toMilli, type Area, type CreateItem, type Item, type ItemList, type ItemType, type PlacementInput, type Project, type UpdateItem } from "@setti/contracts";
 import { db } from "../../shared/db/client.js";
 import { AppError, badRequest, conflict, notFound } from "../../shared/errors.js";
+import { storage, type StoredFile } from "../../shared/storage/index.js";
 import { getProject, type ProjectChanges } from "../projects/index.js";
-import { imagesOf } from "./images.js";
+import { copyFilesFor, imagesOf } from "./images.js";
 import { summarize, toItem, type PlacementRow } from "./pricing.js";
-import { areas, itemPlacements, items } from "./schema.js";
+import { areas, itemImages, itemPlacements, items } from "./schema.js";
 
 const ITEM_NOT_FOUND = "Item not found.";
 const AREA_NOT_FOUND = "Room not found.";
@@ -92,21 +94,31 @@ async function checkRooms(studioId: string, projectId: string, placements: Place
 const placementRows = (studioId: string, projectId: string, itemId: string, placements: PlacementInput[]) =>
   placements.map((placement) => ({ studioId, projectId, itemId, areaId: placement.areaId, quantityMilli: toMilli(placement.quantity) }));
 
-export async function createItem(studioId: string, projectId: string, input: z.output<typeof CreateItem>): Promise<Item> {
+/** A new item, with copies of `images` (a library product's picture files when adding one from the library). */
+export async function createItem(studioId: string, projectId: string, input: z.output<typeof CreateItem>, images: StoredFile[] = []): Promise<Item> {
   const project = await getProject(studioId, projectId);
   await checkRooms(studioId, projectId, input.placements);
   const unitCost = "unitCost" in input ? input.unitCost : null;
   // Goods given a cost but no price take the project's default markup.
   const unitPrice = input.unitPrice !== undefined ? input.unitPrice : unitCost === null ? null : priceFromMarkup(unitCost, project.defaultMarkupBps);
 
-  const id = await db.transaction(async (tx) => {
-    const [row] = await tx.insert(items).values({
-      studioId, projectId, type: input.type, name: input.name, description: input.description, unit: input.unit,
-      unitCostCents: unitCost, unitPriceCents: unitPrice, details: input.details, specs: input.specs,
-    }).returning({ id: items.id });
-    await tx.insert(itemPlacements).values(placementRows(studioId, projectId, row!.id, input.placements));
-    return row!.id;
-  });
+  // Files are copied before the transaction opens, so it only ever holds database work.
+  const id = randomUUID();
+  const written: string[] = [];
+  try {
+    const imageRows = await copyFilesFor(studioId, id, images, written);
+    await db.transaction(async (tx) => {
+      await tx.insert(items).values({
+        id, studioId, projectId, type: input.type, name: input.name, description: input.description, unit: input.unit,
+        unitCostCents: unitCost, unitPriceCents: unitPrice, details: input.details, specs: input.specs,
+      });
+      await tx.insert(itemPlacements).values(placementRows(studioId, projectId, id, input.placements));
+      if (imageRows.length) await tx.insert(itemImages).values(imageRows);
+    });
+  } catch (error) {
+    await Promise.all(written.map((key) => storage.remove(key))); // nothing saved: don't leave the copies behind
+    throw error;
+  }
   return getItem(studioId, id);
 }
 

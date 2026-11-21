@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router";
-import { ChevronsUpDown, FolderOpen, Settings } from "lucide-react";
+import { ChevronsUpDown, FolderOpen, Library, Settings } from "lucide-react";
 import { useMe, useSignOut } from "../../features/auth/api";
 import { usePortalProjects } from "../../features/portal/api";
 import { Menu } from "../../shared/ui";
@@ -38,6 +38,7 @@ export function StudioNav() {
       </div>
       <nav className="mt-3 flex flex-col gap-0.5 px-3">
         <NavItem to="/projects" icon={FolderOpen}>Projects</NavItem>
+        <NavItem to="/library" icon={Library}>Library</NavItem>
       </nav>
       <nav className="mt-auto flex flex-col gap-0.5 px-3 pb-3">
         <NavItem to="/settings" icon={Settings}>Settings</NavItem>

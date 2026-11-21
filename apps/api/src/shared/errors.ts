@@ -4,8 +4,8 @@ import type { ApiError } from "@setti/contracts";
 
 /** An error the client caused or should see; anything else becomes a 500. */
 export class AppError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
-    super(message);
+  constructor(readonly status: number, readonly code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
   }
 }
 

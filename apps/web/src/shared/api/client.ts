@@ -8,10 +8,16 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** fetch, with a lost connection turned into a plain English error (the browser's own text varies). */
+const send = (input: string, init: RequestInit) =>
+  fetch(input, init).catch(() => {
+    throw new ApiRequestError(0, "network", "Setti couldn't reach the server. Check your connection and try again.");
+  });
+
 /** Call the API and parse the answer with the contract's schema. The browser sends the session cookie. */
 export async function api<T extends z.ZodType>(path: string, schema: T, options: { method?: string; body?: unknown } = {}): Promise<z.infer<T>> {
   const hasBody = options.body !== undefined;
-  const response = await fetch(`/api${path}`, {
+  const response = await send(`/api${path}`, {
     method: options.method ?? "GET",
     credentials: "include",
     headers: hasBody ? { "content-type": "application/json" } : undefined,
@@ -24,14 +30,16 @@ export async function api<T extends z.ZodType>(path: string, schema: T, options:
 export async function upload<T extends z.ZodType>(path: string, schema: T, file: File): Promise<z.infer<T>> {
   const form = new FormData();
   form.append("file", file);
-  return answer(await fetch(`/api${path}`, { method: "POST", credentials: "include", body: form }), schema);
+  return answer(await send(`/api${path}`, { method: "POST", credentials: "include", body: form }), schema);
 }
 
 async function answer<T extends z.ZodType>(response: Response, schema: T): Promise<z.infer<T>> {
-  const body: unknown = response.status === 204 ? undefined : await response.json();
+  const body: unknown = response.status === 204 ? undefined : await response.json().catch(() => undefined);
   if (!response.ok) {
     const error = ApiError.safeParse(body);
-    throw new ApiRequestError(response.status, error.success ? error.data.error : "unknown", error.success ? error.data.message : response.statusText);
+    if (error.success) throw new ApiRequestError(response.status, error.data.error, error.data.message);
+    // Something in front of the API answered instead (a gateway timeout, an outage page): say it plainly.
+    throw new ApiRequestError(response.status, "unknown", response.status >= 500 ? "The server didn't answer in time. Try again in a moment." : "Something went wrong. Try again.");
   }
   return schema.parse(body);
 }

@@ -6,7 +6,7 @@ type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 /** What the browser would say about an invalid field, in English. */
 function englishMessage(field: Control) {
   const { validity } = field;
-  if (validity.valueMissing) return field.type === "checkbox" ? "Please tick this box to continue." : "Please fill in this field.";
+  if (validity.valueMissing) return field.type === "checkbox" ? "Please tick this box to continue." : field instanceof HTMLSelectElement ? "Please choose one from the list." : "Please fill in this field.";
   if (validity.typeMismatch) return field.type === "url" ? "Please enter a full web address, starting with https://." : "Please enter a valid email address.";
   if (validity.tooShort && !(field instanceof HTMLSelectElement)) return `Please use at least ${field.minLength} characters.`;
   if (field instanceof HTMLInputElement) {

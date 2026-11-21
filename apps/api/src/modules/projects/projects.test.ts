@@ -66,5 +66,6 @@ describe("projects", () => {
 
     expect((await call(studio, "PATCH", `/api/projects/${project.id}`, { status: "active", version: project.version })).statusCode).toBe(200);
     expect((await call(studio, "PATCH", `/api/projects/${project.id}`, { status: "on_hold", version: project.version })).statusCode).toBe(409);
+    expect((await call(studio, "PATCH", `/api/projects/${project.id}`, { status: "on_hold", version: 2 ** 40 })).statusCode).toBe(400); // past the integer column, not a 500
   });
 });

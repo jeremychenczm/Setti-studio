@@ -41,7 +41,7 @@ export function ProjectList() {
         <div className="flex w-full items-center gap-2 sm:w-auto">
           <div className="relative flex-1 sm:w-56 sm:flex-none">
             <Search size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" />
-            <Input type="search" aria-label="Search projects" placeholder="Search projects" value={search} onChange={(event) => setSearch(event.target.value)} className="pl-8" />
+            <Input type="search" maxLength={120} aria-label="Search projects" placeholder="Search projects" value={search} onChange={(event) => setSearch(event.target.value)} className="pl-8" />
           </div>
           <div className="w-36">
             <Select aria-label="Sort by" value={sort} onChange={(event) => setSort(event.target.value as ListOptions["sort"])}>

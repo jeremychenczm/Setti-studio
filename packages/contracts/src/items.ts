@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RecordVersion } from "./common.js";
 
 export const ItemType = z.enum(["product", "work", "service", "allowance"]);
 export type ItemType = z.infer<typeof ItemType>;
@@ -18,13 +19,27 @@ const Cents = z.number().int().min(0).max(1_000_000_000);
 const Quantity = z.number().gt(0).max(100_000)
   .refine((value) => Math.abs(value * 1000 - Math.round(value * 1000)) < 1e-6, "Use at most 3 decimal places.");
 
+/**
+ * A product's descriptive fields, shared with the product library so copying between the two never
+ * trips over a length limit.
+ */
+export const productFields = {
+  brand: text(120),
+  sku: text(80),
+  url: z.union([z.httpUrl(), z.literal("")]), // http(s) only: no javascript: links
+  dimensions: text(120),
+  finish: text(120),
+};
+export const ItemName = text(160).min(1);
+export const ItemDescription = text(2000);
+
 // Fields only some types have. Strict, so a product field sent for a work package is an error, not silently dropped.
 export const ProductDetails = z.strictObject({
-  brand: text(120).default(""),
-  sku: text(80).default(""),
-  url: z.union([z.httpUrl(), z.literal("")]).default(""), // http(s) only: no javascript: links
-  dimensions: text(120).default(""),
-  finish: text(120).default(""),
+  brand: productFields.brand.default(""),
+  sku: productFields.sku.default(""),
+  url: productFields.url.default(""),
+  dimensions: productFields.dimensions.default(""),
+  finish: productFields.finish.default(""),
 });
 export const WorkDetails = z.strictObject({
   trade: text(80).default(""),
@@ -36,19 +51,20 @@ export const DETAILS_BY_TYPE = { product: ProductDetails, work: WorkDetails, ser
 
 export const Spec = z.object({ label: text(60).min(1), value: text(200) });
 export type Spec = z.infer<typeof Spec>;
+export const Specs = z.array(Spec).max(50);
 
 /** One room's share of an item. `areaId` null means "no room". */
 export const PlacementInput = z.object({ areaId: z.uuid().nullable(), quantity: Quantity });
 export type PlacementInput = z.infer<typeof PlacementInput>;
-const Placements = z.array(PlacementInput).min(1).max(100)
+export const Placements = z.array(PlacementInput).min(1).max(100)
   .refine((list) => new Set(list.map((placement) => placement.areaId)).size === list.length, "Each room can appear only once.");
 
 const common = {
-  name: text(160).min(1),
-  description: text(2000).default(""),
+  name: ItemName,
+  description: ItemDescription.default(""),
   unit: Unit.default("ea"),
   placements: Placements.default([{ areaId: null, quantity: 1 }]),
-  specs: z.array(Spec).max(50).default([]),
+  specs: Specs.default([]),
 };
 
 /**
@@ -69,15 +85,15 @@ export type CreateItem = z.input<typeof CreateItem>;
  * replace the whole list or object: send all the details fields, not just the one that changed.
  */
 export const UpdateItem = z.strictObject({
-  name: common.name,
-  description: text(2000),
+  name: ItemName,
+  description: ItemDescription,
   unit: Unit,
   unitCost: Cents.nullable(),
   unitPrice: Cents.nullable(),
   placements: Placements,
-  specs: z.array(Spec).max(50),
+  specs: Specs,
   details: z.record(z.string(), z.unknown()),
-  version: z.number().int(),
+  version: RecordVersion,
 }).partial().required({ version: true });
 export type UpdateItem = z.input<typeof UpdateItem>;
 
@@ -85,6 +101,20 @@ export type UpdateItem = z.input<typeof UpdateItem>;
 export const ItemImage = z.object({ id: z.uuid(), url: z.string() });
 export type ItemImage = z.infer<typeof ItemImage>;
 export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export type ImageType = (typeof IMAGE_TYPES)[number];
+
+const startsWith = (bytes: Uint8Array, signature: number[], offset = 0) => signature.every((byte, i) => bytes[offset + i] === byte);
+
+/**
+ * What an image file really is, from its first 12 bytes; the type a browser declares goes by the file name.
+ * The API refuses anything else, and the web app checks first so a renamed file never gets as far as an upload.
+ */
+export function imageTypeOf(bytes: Uint8Array): ImageType | null {
+  if (startsWith(bytes, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
+  return null;
+}
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 export const ImageParams = z.object({ id: z.uuid(), imageId: z.uuid() });
 

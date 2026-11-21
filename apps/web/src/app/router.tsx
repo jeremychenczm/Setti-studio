@@ -5,6 +5,7 @@ import { SignIn } from "../features/auth/SignIn";
 import { SignUp } from "../features/auth/SignUp";
 import { ProjectList } from "../features/projects/ProjectList";
 import { ItemsPage } from "../features/items/ItemsPage";
+import { LibraryPage } from "../features/library/LibraryPage";
 import { ApprovalsPage, ApprovalVersionPage } from "../features/portal/ApprovalsPage";
 import { ClientPage } from "../features/portal/ClientPage";
 import { InvitePage } from "../features/portal/InvitePage";
@@ -29,7 +30,7 @@ export const router = createBrowserRouter([
     element: <RequireStudio />,
     children: [
       { path: "/", element: <Navigate to="/projects" replace /> },
-      { element: <StudioLayout />, children: [{ path: "/projects", Component: ProjectList }] },
+      { element: <StudioLayout />, children: [{ path: "/projects", Component: ProjectList }, { path: "/library", Component: LibraryPage }] },
       { path: "/projects/:projectId", element: <ProjectLayout />, children: [{ index: true, Component: ProjectOverview }, { path: "items", Component: ItemsPage }, { path: "client", Component: ClientPage }, { path: "approvals", Component: ApprovalsPage }, { path: "approvals/:number", Component: ApprovalVersionPage }] },
       {
         path: "/settings",

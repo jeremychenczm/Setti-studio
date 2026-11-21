@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ImageOff } from "lucide-react";
 import type { Decision, Snapshot, SnapshotItem, Version } from "@setti/contracts";
 import { formatMoney, formatQuantity } from "../../shared/format";
@@ -35,11 +35,7 @@ export function VersionItems({ snapshot, imageUrl, aside }: {
               {item.rooms.some((room) => room.name) && (
                 <p className="mt-0.5 text-[13px] text-muted">{item.rooms.map((room) => `${room.name ?? "No room"} ${formatQuantity(room.quantity)}`).join(" · ")}</p>
               )}
-              {(item.description || Object.keys(item.details).length > 0 || item.specs.length > 0) && (
-                <p className="mt-1 text-[13px] text-muted [overflow-wrap:anywhere]">
-                  {[item.description, ...Object.values(item.details), ...item.specs.map((spec) => `${spec.label}: ${spec.value}`)].filter(Boolean).join(" · ")}
-                </p>
-              )}
+              <Details text={[item.description, ...Object.values(item.details), ...item.specs.map((spec) => `${spec.label}: ${spec.value}`)].filter(Boolean).join(" · ")} />
               <p className="mt-1 font-medium tabular-nums">{money(item.lineTotal)}</p>
             </div>
             {aside && <div className="w-full sm:w-64 sm:shrink-0">{aside(item)}</div>}
@@ -106,5 +102,18 @@ export function Receipt({ version, imageUrl }: { version: Version; imageUrl: (po
       </Card>
       <VersionItems snapshot={version.snapshot} imageUrl={imageUrl} aside={(item) => <DecisionBadge decision={byItem.get(item.itemId)} />} />
     </>
+  );
+}
+
+/** An item's description, details and specs; long ones fold to three lines (a page read can bring a lot of text). */
+function Details({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  if (!text) return null;
+  const long = text.length > 240;
+  return (
+    <div className="mt-1 text-[13px] text-muted">
+      <p className={`[overflow-wrap:anywhere] ${long && !open ? "line-clamp-3" : ""}`}>{text}</p>
+      {long && <button type="button" className="mt-0.5 text-ink underline" onClick={() => setOpen(!open)}>{open ? "Less" : "More"}</button>}
+    </div>
   );
 }

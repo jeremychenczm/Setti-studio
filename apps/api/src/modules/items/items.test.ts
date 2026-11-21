@@ -79,6 +79,7 @@ describe("items", () => {
     const item = await newItem(studio, project.id, { type: "service", name: "Design fee", unitPrice: 500000 });
     await ok(await call(studio, "PATCH", `/api/items/${item.id}`, { name: "Concept design fee", version: item.version }));
     expect((await call(studio, "PATCH", `/api/items/${item.id}`, { unitPrice: 1, version: item.version })).statusCode).toBe(409);
+    expect((await call(studio, "PATCH", `/api/items/${item.id}`, { unitPrice: 1, version: 2 ** 40 })).statusCode).toBe(400); // past the integer column, not a 500
   });
 
   it("prices and totals a mixed project the way the plan says (decision 21)", async () => {

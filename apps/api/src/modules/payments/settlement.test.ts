@@ -6,8 +6,8 @@ import { afterSettling, settlePart, type PartMoney } from "./settlement.js";
  * parts (a seeded generator, so a failure names the seed that reproduces it).
  */
 
-const holding = (basis: number, target: number, canRehold = true): PartMoney => ({ basis, target, held: basis, paid: 0, canRehold });
-const paidPart = (basis: number, target: number, paid = basis): PartMoney => ({ basis, target, held: 0, paid, canRehold: false });
+const holding = (basis: number, target: number, canRehold = true): PartMoney => ({ basis, target, held: basis, paid: 0, canRehold, waived: 0 });
+const paidPart = (basis: number, target: number, paid = basis, waived = 0): PartMoney => ({ basis, target, held: 0, paid, canRehold: false, waived });
 
 describe("settling one part (examples)", () => {
   it("releases a hold for a part that's no longer owed", () => {
@@ -17,7 +17,7 @@ describe("settling one part (examples)", () => {
   it("keeps a hold and limits what's charged when the price goes down, and back up to the hold", () => {
     expect(settlePart(holding(162374, 150000)).steps).toEqual([{ kind: "limit", amount: 150000 }]);
     // Review #2: limited to 900.00 in V2, 1,000.00 again in V3: the 1,000.00 hold still covers it.
-    expect(settlePart({ basis: 90000, target: 100000, held: 100000, paid: 0, canRehold: false }).steps).toEqual([{ kind: "limit", amount: 100000 }]);
+    expect(settlePart({ basis: 90000, target: 100000, held: 100000, paid: 0, canRehold: false, waived: 0 }).steps).toEqual([{ kind: "limit", amount: 100000 }]);
   });
 
   it("moves a hold up to a higher price, or releases it for the client to hold again when it can't be moved", () => {
@@ -39,16 +39,26 @@ describe("settling one part (examples)", () => {
     expect(settlePart(paidPart(300000, 300000)).steps).toEqual([]);
   });
 
-  it("never collects what the studio waived by charging less, nor refunds what it kept", () => {
-    // Held 1,623.74, charged 1,500.00 (studio waived 123.74). Same price in V2: nothing. Higher: only the rise.
-    expect(settlePart(paidPart(162374, 162374, 150000)).steps).toEqual([]);
-    expect(settlePart(paidPart(162374, 170000, 150000)).steps).toEqual([{ kind: "collect", amount: 7626 }]);
-    // Lower, but not below what was charged: the waiver covers it, nothing to do (review #5).
-    expect(settlePart(paidPart(162374, 155000, 150000))).toEqual({ steps: [], dueAfter: 0 });
-    // Below what was charged: refund down to the new price, from what was actually paid; the waiver is used up.
-    expect(settlePart(paidPart(162374, 100000, 150000)).steps).toEqual([{ kind: "refund", amount: 50000 }]);
+  it("never collects what the studio gave up by charging less, in any later version, nor refunds what it kept", () => {
+    // Held 1,623.74, charged 1,500.00 for a lower price: 123.74 given up. Same price: nothing. Higher: only the rise.
+    const gaveUp = (target: number) => paidPart(162374, target, 150000, 12374);
+    expect(settlePart(gaveUp(162374)).steps).toEqual([]);
+    expect(settlePart(gaveUp(170000)).steps).toEqual([{ kind: "collect", amount: 7626 }]);
+    // Lower: the 123.74 stays off the new price too (Owner, 2026-11-22).
+    expect(settlePart(gaveUp(155000)).steps).toEqual([{ kind: "refund", amount: 7374 }]);
+    expect(settlePart(gaveUp(100000)).steps).toEqual([{ kind: "refund", amount: 62374 }]);
+    // Down to 1,000.00 and back to 1,623.74 over two versions: the client still pays 1,500.00, as if it had stayed.
+    const down = afterSettling(gaveUp(100000), settlePart(gaveUp(100000)));
+    const back: PartMoney = { basis: down.basis, target: 162374, held: 0, paid: down.paid, canRehold: false, waived: 12374 };
+    expect(down.paid + afterSettling(back, settlePart(back)).toCollect).toBe(150000);
     // Last round kept 5,000 of a refund (paid 50,000 on a basis of 45,000); now 40,000: refund 5,000, not 10,000.
     expect(settlePart(paidPart(45000, 40000, 50000)).steps).toEqual([{ kind: "refund", amount: 5000 }]);
+  });
+
+  it("lets a newer version's lower quantity settle units charged less because they weren't delivered", () => {
+    // Four chairs held at 400.00, three delivered and charged 300.00; the next version says three: nothing to refund.
+    expect(settlePart(paidPart(40000, 30000, 30000))).toEqual({ steps: [], dueAfter: 0 });
+    expect(settlePart(paidPart(40000, 20000, 30000)).steps).toEqual([{ kind: "refund", amount: 10000 }]);
   });
 
   it("refuses amounts that aren't whole, non-negative cents", () => {
@@ -78,20 +88,22 @@ function amount(next: () => number, near: number[]) {
   return Math.floor(next() * 5_000_000);
 }
 
-type Shape = "held" | "limited" | "paid" | "waived" | "kept";
+type Shape = "held" | "limited" | "paid" | "waived" | "fewer" | "kept";
 
 /** A part with money on it, as M4 and earlier settlements can leave it. */
 function randomPart(next: () => number): { money: PartMoney; shape: Shape } {
   const basis = 1 + Math.floor(next() * 5_000_000);
-  const shapes: Shape[] = ["held", "limited", "paid", "waived", "kept"];
+  const shapes: Shape[] = ["held", "limited", "paid", "waived", "fewer", "kept"];
   const shape = shapes[Math.floor(next() * shapes.length)]!;
   const canRehold = next() < 0.7;
   const extra = 1 + Math.floor(next() * basis);
-  const money = (held: number, paid: number) => ({ basis, target: amount(next, [basis, held, paid]), held, paid, canRehold });
+  const money = (held: number, paid: number, waived = 0) => ({ basis, target: amount(next, [basis, held, paid, waived]), held, paid, canRehold, waived });
+  const short = Math.min(extra, basis - 1);
   if (shape === "held") return { shape, money: money(basis, 0) };
   if (shape === "limited") return { shape, money: money(basis + extra, 0) }; // an earlier settlement limited the hold to the basis
   if (shape === "paid") return { shape, money: money(0, basis) };
-  if (shape === "waived") return { shape, money: money(0, basis - Math.min(extra, basis - 1)) }; // charged less than the hold
+  if (shape === "waived") return { shape, money: money(0, basis - short, short) }; // charged less for a lower price: given up
+  if (shape === "fewer") return { shape, money: money(0, basis - short) }; // charged less for fewer units
   return { shape, money: money(0, basis + extra) }; // an earlier refund the studio kept part of
 }
 
@@ -111,21 +123,23 @@ const committed = (after: ReturnType<typeof afterSettling>) => after.cap + after
 function nextRound(money: PartMoney, target: number) {
   const after = afterSettling(money, settlePart(money));
   const held = after.dueAfter || after.held;
-  return { basis: after.basis, target, held, paid: after.paid + after.toCollect, canRehold: money.canRehold };
+  return { basis: after.basis, target, held, paid: after.paid + after.toCollect, canRehold: money.canRehold, waived: money.waived };
 }
 
 describe("settling one part (properties over random parts)", () => {
-  it("brings the part to the new amount, plus what was kept before, or minus a waiver that still stands", () => {
+  it("brings the part to the new amount, plus what was kept before, less what was given up", () => {
     each((money, shape, seed) => {
       const after = afterSettling(money, settlePart(money));
       const label = `seed ${seed}: ${JSON.stringify(money)}`;
       const kept = Math.max(money.paid - money.basis, 0);
-      const waived = Math.max(money.basis - money.paid, 0);
+      const short = Math.max(money.basis - money.paid, 0);
       if (shape === "held" || shape === "limited") expect(after.cap + after.dueAfter, label).toBe(money.target);
       if (shape === "paid" || shape === "kept") expect(after.paid + after.toCollect, label).toBe(money.target + kept);
-      if (shape === "waived") {
-        // The waiver stands until a refund brings the part down to exactly the new price.
-        const expected = money.target >= money.basis ? money.target - waived : money.target >= money.paid ? money.paid : money.target;
+      // Given up for good: off every new amount (never below nothing).
+      if (shape === "waived") expect(after.paid + after.toCollect, label).toBe(Math.max(money.target - money.waived, 0));
+      if (shape === "fewer") {
+        // Fewer units: a drop down to what was charged is already covered; below it, refunded to the new amount.
+        const expected = money.target >= money.basis ? money.target - short : money.target >= money.paid ? money.paid : money.target;
         expect(after.paid + after.toCollect, label).toBe(expected);
       }
       if (after.dueAfter > 0) expect(after.held, label).toBe(0);
@@ -180,12 +194,12 @@ describe("settling one part (properties over random parts)", () => {
     });
   });
 
-  // A waiver absorbs later price drops, so a waived part's path matters (a rise then a fall keeps less of it):
-  // its rules are pinned by the examples above, not here.
-  it("ends in the same place over two versions as over one, for parts without a waiver", () => {
+  // Charging less for fewer units covers later drops, so that part's path matters (pinned by the examples);
+  // so does a price dropping below what was given up (everything is refunded, and the next version asks afresh).
+  it("ends in the same place over two versions as over one, what was given up included", () => {
     each((money, shape, seed, next) => {
-      if (shape === "waived") return;
       const later = amount(next, [money.basis, money.target]);
+      if (shape === "fewer" || Math.min(money.target, later) <= money.waived) return;
       const twoRounds = nextRound(money, later);
       const direct = afterSettling({ ...money, target: later }, settlePart({ ...money, target: later }));
       // Nothing left on the part after the first round: the next version asks for it afresh, outside settling.
@@ -196,13 +210,14 @@ describe("settling one part (properties over random parts)", () => {
 
   it("keeps what the studio keeps of a refund through the next round", () => {
     each((money, _shape, seed, next) => {
+      if (money.waived) return; // what was given up comes off the next round too: the examples cover it
       const settled = settlePart({ ...money, held: 0 });
       const refund = settled.steps.find((step) => step.kind === "refund");
       if (!refund) return;
       const kept = Math.floor(next() * refund.amount);
       const after = afterSettling({ ...money, held: 0 }, settled, kept);
       const later = Math.floor(next() * money.target);
-      const round = settlePart({ basis: after.basis, target: later, held: 0, paid: after.paid, canRehold: false });
+      const round = settlePart({ basis: after.basis, target: later, held: 0, paid: after.paid, canRehold: false, waived: 0 });
       const refundLater = round.steps.find((step) => step.kind === "refund")?.amount ?? 0;
       expect(refundLater, `seed ${seed}`).toBe(after.basis - later);
     });

@@ -1047,4 +1047,16 @@ describe("settling changes after payment (M5 Steps 1 and 2)", () => {
     expect(asked!.cancelledAt).not.toBeNull();
     expect((await ask(designer, project.id, ids["Design fee"]!)).statusCode).toBe(400);
   });
+
+  it("keeps what the studio gave up for a lower price off later prices, but not what it charged less for fewer units (Owner, 11-22)", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!, PRODUCTS[2]!]);
+    await saveMethod(client, project.id);
+    await ok(await call(designer, "POST", `${studio(project.id)}/capture`, { itemId: ids.Sofa, nodeKey: "full", amount: 90000, reason: "lower_price" }, key()));
+    await ok(await call(designer, "POST", `${studio(project.id)}/capture`, { itemId: ids.Chair, nodeKey: "full", amount: 20000, reason: "fewer_units" }, key()));
+    await reprice(designer, ids.Sofa!, 95000); // 1,000.00 → 950.00: the 100.00 given up stays off, so 850.00 is owed and 50.00 comes back
+    await reprice(designer, ids.Chair!, 20000); // the quantity now matches what was delivered: nothing to settle
+    await signVersion(designer, client, project.id);
+    expect((await settlementOf(designer, project.id)).parts.map((entry) => [entry.itemName, entry.steps])).toEqual([["Sofa", [{ kind: "refund", amount: 5000 }]]]);
+    expect(part(await studioView(designer, project.id), ids.Chair!).state).toBe("paid");
+  });
 });

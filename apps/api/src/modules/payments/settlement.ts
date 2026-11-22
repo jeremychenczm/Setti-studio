@@ -4,8 +4,9 @@
  * target). Pure: no database, no provider. The same facts always give the same steps.
  *
  * Settling compares the basis with the target, not the money with the target (decisions 59, 60): what the
- * studio kept when it refunded less is never refunded later, and what it waived when it charged less is
- * never collected, until a refund brings the part down to exactly a new price (the waiver is used up then).
+ * studio kept when it refunded less is never refunded later, and what it gave up when it charged less (a
+ * lower price, or another reason) is the client's for good, in every later version (Owner, 2026-11-22).
+ * Charging less for fewer units isn't giving anything up: a newer version that lowers the quantity settles it.
  */
 
 export type SettlementStep =
@@ -31,6 +32,8 @@ export interface PartMoney {
   paid: number;
   /** The hold can be moved up without the client: the provider holds, and the hold's own saved method is still there. */
   canRehold: boolean;
+  /** What the studio gave up for good by charging less than the basis (not for fewer units): never collected again. */
+  waived: number;
 }
 
 export interface PartSettlement {
@@ -48,12 +51,13 @@ function wholeCents(values: Record<string, number>) {
 /**
  * The steps for one part with money on it. A hold is released when nothing is owed, kept with a new
  * charge limit when it covers the new amount, and moved up when it doesn't (or released for the client
- * to hold again when it can't be moved). Payments beyond the new amount are refunded, never more than
- * was paid nor more than the basis; a paid part that now owes more asks for the rise above the basis.
- * No steps means nothing to settle, even when the basis and the target differ (a waiver covers it).
+ * to hold again when it can't be moved). Payments beyond the new amount, less what the studio gave up,
+ * are refunded, never more than was paid; a paid part that now owes more asks for the rise above the
+ * basis. No steps means nothing to settle, even when the basis and the target differ (fewer units
+ * charged for cover the drop).
  */
-export function settlePart({ basis, target, held, paid, canRehold }: PartMoney): PartSettlement {
-  wholeCents({ basis, target, held, paid });
+export function settlePart({ basis, target, held, paid, canRehold, waived }: PartMoney): PartSettlement {
+  wholeCents({ basis, target, held, paid, waived });
   const steps: SettlementStep[] = [];
   let dueAfter = 0;
   if (target === basis) return { steps, dueAfter };
@@ -69,7 +73,8 @@ export function settlePart({ basis, target, held, paid, canRehold }: PartMoney):
     }
   }
   if (paid > 0) {
-    const refund = Math.min(paid, basis) - target;
+    // What was paid against the basis (not what was kept from an earlier refund), plus what was given up, down to the new amount.
+    const refund = Math.min(paid, Math.min(paid, basis) + waived - target);
     if (target < basis && refund > 0) steps.push({ kind: "refund", amount: refund });
     if (target > basis) steps.push({ kind: "collect", amount: target - basis });
   }

@@ -149,7 +149,11 @@ export function projectState({ signed, operations, allocations, requests, method
     const reholdFailed = !!liveHold && partSteps.some((step) => step.kind === "rehold" && step.versionNumber === signed?.number && byId.get(step.operationId!)?.status === "failed");
     // Money on the part, booked against something other than what's owed now, that settling would act on
     // (decisions 47, 60; review #5: a difference a waiver covers isn't a change).
-    const money: PartMoney | null = holding && basis ? { basis: basis.amount, target: entry.owed?.amount ?? 0, held, paid: refundable, canRehold } : null;
+    // Charged for less than the hold could take, for a lower price or another reason: given up, the client's for good
+    // (Owner, 2026-11-22). Fewer units isn't given up; a newer version lowering the quantity settles it.
+    const waived = sum(ok(["capture"]).filter(({ operation }) => operation.reason === "lower_price" || operation.reason === "other")
+      .map(({ allocation }) => Math.max(allocation.basisAmount - allocation.amount, 0)));
+    const money: PartMoney | null = holding && basis ? { basis: basis.amount, target: entry.owed?.amount ?? 0, held, paid: refundable, canRehold, waived } : null;
     const settled = money && settlePart(money);
     const toSettle = money && settled && (settled.steps.length > 0 || settled.dueAfter > 0) ? { ...settled, money } : null;
     const changed = toSettle !== null;

@@ -18,8 +18,8 @@ import { PaymentMethod, PaymentNodeKey } from "./items.js";
  * - released: the hold was released and nothing was charged.
  * - paid: charged (refunds show separately).
  * - refunded: everything charged was refunded.
- * - changed: money moved on it, and a later signed version changed or dropped it; only release and refund
- *   are open until changes are settled (decision 47).
+ * - changed: money moved on it, and a later signed version changed or dropped it; settling the changes
+ *   brings it in line (decision 47, M5).
  */
 export const NodeState = z.enum(["not_due", "due", "ready", "requested", "in_progress", "held", "released", "paid", "refunded", "changed"]);
 export type NodeState = z.infer<typeof NodeState>;
@@ -42,12 +42,17 @@ export const PaymentNode = z.object({
   /** Charged − refunded − refunds still in progress. */
   refundable: z.number().int(),
   holdExpiresAt: z.iso.datetime().nullable(),
-  /** The live payment request, if any. */
+  /** The live payment request, if any, and what it asks for. */
   requestId: z.uuid().nullable(),
+  requestAmount: z.number().int().nullable(),
+  /** The request asks for what the latest signed version added, as part of settling it: it can't be withdrawn (M5). */
+  requestFixed: z.boolean(),
   /** Something the studio should know: why it's blocked, or that a result needs checking by hand. */
   note: z.string().nullable(),
   /** The studio can renew (or hold again) with the hold's own saved method. */
   canRenew: z.boolean(),
+  /** The most the live hold can be charged: the hold, or less once a settlement lowered it. */
+  chargeable: z.number().int(),
 });
 export type PaymentNode = z.infer<typeof PaymentNode>;
 
@@ -60,7 +65,7 @@ export const PaymentOperation = z.object({
   id: z.uuid(),
   kind: OperationKind,
   status: OperationStatus,
-  /** Why: "renewal" for a renewed hold, "renewed" for the hold it replaced, a capture's or refund's reason. */
+  /** Why: "renewal" for a renewed hold, "renewed" for the hold it replaced, "settlement" for a step of settling changes, a capture's or refund's reason. */
   reason: z.string().nullable(),
   amount: z.number().int(),
   /** What the provider kept, when it has said; null until then. Studio side only (null for clients). */
@@ -124,6 +129,98 @@ export const IdempotencyHeaders = z.object({ "idempotency-key": z.string().min(8
 
 export const RequestParams = z.object({ projectId: z.uuid(), id: z.uuid() });
 
+// ── Settling changes after payment (M5) ─────────────────────────────────────
+
+export const SettlementStepKind = z.enum(["release", "limit", "rehold", "refund", "collect"]);
+
+/** One part with money on it whose amount the latest signed version changed, and what settling it does. */
+export const SettlementPart = z.object({
+  itemId: z.uuid(),
+  nodeKey: z.string(),
+  itemName: z.string(),
+  label: z.string(),
+  /** What the money was booked against: version and amount. */
+  before: z.object({ version: z.number().int(), amount: z.number().int() }),
+  /** What the latest signed version owes; 0 when the part was dropped or rejected. */
+  target: z.number().int(),
+  held: z.number().int(),
+  /** Charged and not refunded. */
+  paid: z.number().int(),
+  steps: z.array(z.object({ kind: SettlementStepKind, amount: z.number().int() })),
+  /** Left for the client to hold again in the portal (a hold that couldn't be moved). */
+  dueAfter: z.number().int(),
+});
+export type SettlementPart = z.infer<typeof SettlementPart>;
+
+/** Why the studio kept part of a refund (decision 59). */
+export const KeptReason = z.enum(["restocking_fee", "non_refundable_deposit", "other"]);
+export type KeptReason = z.infer<typeof KeptReason>;
+
+/** One step as carried out. A refund paid back from several payments is one step per payment, plus one for what was kept. */
+export const SettledStep = z.object({
+  kind: SettlementStepKind,
+  amount: z.number().int(),
+  /** Of a refund, the part the studio kept, and why. */
+  kept: z.number().int(),
+  keptReason: KeptReason.nullable(),
+  /**
+   * done: it took effect (a collect step: the request was made). moving: the provider hasn't finished.
+   * waiting: the client is asked to approve it. failed: refused; retry it. retried: refused, and tried
+   * again in the step after it. not_needed: it didn't happen, and isn't needed any more (the part got
+   * there another way, a newer version replaced this settlement, or a newer version withdrew the request).
+   */
+  status: z.enum(["done", "moving", "waiting", "failed", "retried", "not_needed"]),
+  /** Why it failed, for the studio; null for clients. */
+  failure: z.string().nullable(),
+  /** A collect step: whether the client has paid the request. Null for other steps. */
+  paid: z.boolean().nullable(),
+});
+export type SettledStep = z.infer<typeof SettledStep>;
+
+/** A settlement as recorded: what each part was worked out from, and its steps (decision 63: written once, never changed). */
+export const SettlementRecord = z.object({
+  id: z.uuid(),
+  version: z.number().int(),
+  /** settling: steps still moving or failed. settled: all done. superseded: a newer signed version replaced it (decision 64). */
+  status: z.enum(["settling", "settled", "superseded"]),
+  createdAt: z.iso.datetime(),
+  settledAt: z.iso.datetime().nullable(),
+  parts: z.array(z.object({
+    itemId: z.uuid(),
+    nodeKey: z.string(),
+    itemName: z.string(),
+    label: z.string(),
+    before: z.object({ version: z.number().int(), amount: z.number().int() }),
+    target: z.number().int(),
+    held: z.number().int(),
+    paid: z.number().int(),
+    steps: z.array(SettledStep),
+  })),
+});
+export type SettlementRecord = z.infer<typeof SettlementRecord>;
+
+export const SettlementPreview = z.object({
+  /** The signed version the money would be brought in line with; null before anything is signed. */
+  version: z.number().int().nullable(),
+  parts: z.array(SettlementPart),
+  /** Money that moves: refunded, released from holds, and asked for. New holds and limits show per part. */
+  totals: z.object({ refund: z.number().int(), release: z.number().int(), collect: z.number().int() }),
+  /** Why it can't be settled right now (money still moving), or null. */
+  blocked: z.string().nullable(),
+  /** Sent back with Settle: if the money moved since, the server says so instead of settling something else (decision 63). */
+  fingerprint: z.string(),
+  /** Settlements so far, newest first. */
+  settlements: z.array(SettlementRecord),
+});
+export type SettlementPreview = z.infer<typeof SettlementPreview>;
+
+/** POST …/payments/settlement: settle the latest signed version, keeping part of some refunds (decision 59). */
+export const SettleInput = z.object({
+  fingerprint: z.string().min(1).max(128),
+  keep: z.array(NodeRef.extend({ amount: z.number().int().min(1), reason: KeptReason })).max(500).default([]),
+});
+export type SettleInput = z.input<typeof SettleInput>;
+
 // ── The client's view ────────────────────────────────────────────────────────
 
 export const SavedMethod = z.object({ id: z.uuid(), kind: z.enum(["wallet", "card", "bank"]), label: z.string(), createdAt: z.iso.datetime() });
@@ -137,7 +234,11 @@ export const ClientPayments = z.object({
   currency: z.string(),
   version: z.object({ number: z.number().int(), collectable: z.boolean() }).nullable(),
   /** Products to hold now, and the parts the studio has asked for. */
-  toHold: z.array(z.object({ itemId: z.uuid(), nodeKey: z.string(), itemName: z.string(), amount: z.number().int() })),
+  toHold: z.array(z.object({
+    itemId: z.uuid(), nodeKey: z.string(), itemName: z.string(), amount: z.number().int(),
+    /** The hold this one replaces once it's in place: a settlement couldn't move it to the new amount (M5 decision 57). */
+    replaces: z.number().int().nullable(),
+  })),
   requested: z.array(z.object({ id: z.uuid(), itemId: z.uuid(), nodeKey: z.string(), itemName: z.string(), label: z.string(), amount: z.number().int(), requestedAt: z.iso.datetime() })),
   /** Started and waiting for this client (approve with the provider, or still processing). */
   open: z.array(z.object({ operationId: z.uuid(), provider: z.string(), kind: OperationKind, status: OperationStatus, amount: z.number().int(), checkout: z.record(z.string(), z.unknown()).nullable() })),
@@ -148,6 +249,8 @@ export const ClientPayments = z.object({
   /** What the provider can do: whether payment methods can be saved, and whether products are held or charged at once. */
   savesMethods: z.boolean(),
   holds: z.boolean(),
+  /** Settlements of changes after payment, newest first (M5). */
+  settlements: z.array(SettlementRecord),
 });
 export type ClientPayments = z.infer<typeof ClientPayments>;
 

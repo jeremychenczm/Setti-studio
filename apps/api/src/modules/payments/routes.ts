@@ -1,12 +1,12 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
-import { CaptureInput, CheckoutStart, ClientPayments, FinishInput, IdempotencyHeaders, MethodParams, NodeRef, PayWithSaved, PlaceHolds, ProjectScopedParams, RefundInput, RequestParams, RequestPayments, StartCheckout, ProjectPayments } from "@setti/contracts";
+import { CaptureInput, CheckoutStart, ClientPayments, FinishInput, IdempotencyHeaders, MethodParams, NodeRef, PayWithSaved, PlaceHolds, ProjectScopedParams, RefundInput, RequestParams, RequestPayments, StartCheckout, ProjectPayments, SettlementPreview, SettleInput } from "@setti/contracts";
 import { z } from "zod";
 import { currentUser, requireStudio } from "../../shared/auth/index.js";
 import { notFound, unauthorized } from "../../shared/errors.js";
 import { approveTestCheckout, testProviderOn } from "./providers/index.js";
 import { requireActingClient, requireClient } from "../portal/index.js";
 import {
-  cancelCheckout, cancelRequest, capture, clientPayments, finish, markNotDone, payWithSaved, placeHolds, refund, release, removeMethod, renew, requestPayments, startCheckout, startSaveMethod, projectPayments,
+  cancelCheckout, cancelRequest, capture, clientPayments, finish, markNotDone, retrySettlement, settleChanges, settlementPreview, payWithSaved, placeHolds, refund, release, removeMethod, renew, requestPayments, startCheckout, startSaveMethod, projectPayments,
 } from "./service.js";
 
 const TestApproval = z.object({ ref: z.string().min(1).max(200) });
@@ -60,6 +60,23 @@ export const paymentRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post("/api/projects/:projectId/payments/refund", { schema: { params: ProjectScopedParams, headers: IdempotencyHeaders, body: RefundInput, ...studioReply } }, async (request) => {
     const studio = await requireStudio(request);
     return refund(studio.studioId, request.params.projectId, studio.userId, request.body, request.headers["idempotency-key"]);
+  });
+
+  // M5: what settling the latest signed version would do (nothing moves).
+  app.get("/api/projects/:projectId/payments/settlement", { schema: { params: ProjectScopedParams, response: { 200: SettlementPreview } } }, async (request) => {
+    const { studioId } = await requireStudio(request);
+    return settlementPreview(studioId, request.params.projectId);
+  });
+
+  // M5: settle it (decisions 56-65), and try again the steps the provider refused.
+  app.post("/api/projects/:projectId/payments/settlement", { schema: { params: ProjectScopedParams, headers: IdempotencyHeaders, body: SettleInput, response: { 200: SettlementPreview } } }, async (request) => {
+    const studio = await requireStudio(request);
+    return settleChanges(studio.studioId, request.params.projectId, studio.userId, request.body, request.headers["idempotency-key"]);
+  });
+
+  app.post("/api/projects/:projectId/payments/settlement/retry", { schema: { params: ProjectScopedParams, headers: IdempotencyHeaders, response: { 200: SettlementPreview } } }, async (request) => {
+    const studio = await requireStudio(request);
+    return retrySettlement(studio.studioId, request.params.projectId, studio.userId, request.headers["idempotency-key"]);
   });
 
   // After checking the provider's dashboard: an operation marked for review never happened there.

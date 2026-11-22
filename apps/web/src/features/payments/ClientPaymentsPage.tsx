@@ -7,6 +7,7 @@ import { Button, Card, Checkbox, Dot, EmptyState, PageHeader } from "../../share
 import { useActionKey, useCancelCheckout, useClientPayments, useFinish, usePayWithSaved, usePlaceHolds, useRemoveMethod, useStartCheckout, useStartSaveMethod } from "./api";
 import { Checkout } from "./checkout";
 import { History, PartsList } from "./PaymentsParts";
+import { SettlementHistory } from "./Settlement";
 
 type Notice = { text: string; tone: "success" | "danger" | "neutral" };
 type Active = { start: CheckoutStart; title: string };
@@ -100,6 +101,7 @@ export function ClientPaymentsPage() {
       {data.nodes.some((node) => node.state !== "not_due") && (
         <Section title="Your items"><PartsList nodes={data.nodes} money={money} side="client" holds={data.holds} /></Section>
       )}
+      <SettlementHistory settlements={data.settlements} money={money} side="client" />
       {data.methods.length > 0 && <Methods projectId={projectId} data={data} />}
       {data.operations.length > 0 && <Section title="History"><History operations={data.operations} money={money} side="client" /></Section>}
 
@@ -143,7 +145,8 @@ function ToDo({ projectId, data, money, busy, onCheckout, onCancel }: {
           </Card>
         );
       })}
-      {data.toHold.length > 0 && <Holds projectId={projectId} data={data} money={money} onCheckout={onCheckout} />}
+      {data.toHold.some((part) => part.replaces !== null) && <NewAmounts projectId={projectId} data={data} money={money} onCheckout={onCheckout} />}
+      {data.toHold.some((part) => part.replaces === null) && <Holds projectId={projectId} data={data} money={money} onCheckout={onCheckout} />}
       {data.requested.length > 0 && <Requested projectId={projectId} data={data} money={money} onCheckout={onCheckout} />}
       {nothing && <Card className="mb-6 p-5"><p className="text-muted">Nothing to pay right now. When the studio asks for a payment, it shows up here.</p></Card>}
     </>
@@ -157,21 +160,22 @@ function Holds({ projectId, data, money, onCheckout }: { projectId: string; data
   const single = useStartCheckout(projectId);
   const saveKey = useActionKey();
   const holdKeys = useActionKey();
-  const total = data.toHold.reduce((sum, part) => sum + part.amount, 0);
+  const due = data.toHold.filter((part) => part.replaces === null);
+  const total = due.reduce((sum, part) => sum + part.amount, 0);
   const method = data.methods[0];
   const error = save.error ?? hold.error ?? single.error;
   const verb = data.holds ? "Hold" : "Pay";
 
   return (
     <Card className="mb-4 p-5">
-      <p className="font-medium">{verb} {money(total)} for {data.toHold.length} {data.toHold.length === 1 ? "product" : "products"}</p>
+      <p className="font-medium">{verb} {money(total)} for {due.length} {due.length === 1 ? "product" : "products"}</p>
       <p className="mt-1 text-[13px] text-muted">
         {data.holds
           ? "Each product you approved is held on your payment method and charged only when the studio orders it. If a product changes or is cancelled, its hold changes or is released."
           : "Each product you approved is paid now; if one changes or is cancelled, the difference is refunded."}
       </p>
       <ul className="mt-3 space-y-1">
-        {data.toHold.map((part) => (
+        {due.map((part) => (
           <li key={`${part.itemId}:${part.nodeKey}`} className="flex flex-wrap items-center justify-between gap-2">
             <span className="[overflow-wrap:anywhere]">{part.itemName}</span>
             <span className="flex items-center gap-3 tabular-nums">
@@ -208,6 +212,37 @@ function Holds({ projectId, data, money, onCheckout }: { projectId: string; data
         </div>
       )}
       {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error.message}</p>}
+    </Card>
+  );
+}
+
+/**
+ * Holds a settlement couldn't move to the amount the client signed (M5 decision 57): the client approves
+ * the new amount with the provider, and the old hold is released once the new one is in.
+ */
+function NewAmounts({ projectId, data, money, onCheckout }: { projectId: string; data: ClientPayments; money: (cents: number) => string; onCheckout: (active: Active) => void }) {
+  const start = useStartCheckout(projectId);
+  const keys = useActionKey();
+  const parts = data.toHold.filter((part) => part.replaces !== null);
+  return (
+    <Card className="mb-4 p-5">
+      <p className="font-medium">Confirm {parts.length === 1 ? "a new amount" : "new amounts"}</p>
+      <p className="mt-1 text-[13px] text-muted">The studio couldn't move {parts.length === 1 ? "this hold" : "these holds"} to the amount you signed. Your current hold stays until you approve the new one; then it's released.</p>
+      <ul className="mt-3 space-y-1">
+        {parts.map((part) => (
+          <li key={`${part.itemId}:${part.nodeKey}`} className="flex flex-wrap items-center justify-between gap-2">
+            <span className="[overflow-wrap:anywhere]">{part.itemName} <span className="text-muted">· {money(part.replaces!)} held now</span></span>
+            <Button size="sm" variant="primary" disabled={start.isPending} onClick={() => start.mutate({ input: { target: { kind: "hold", itemId: part.itemId, nodeKey: part.nodeKey } }, key: `${keys.key}:${part.itemId}` }, {
+              onSuccess: (started) => {
+                keys.renew();
+                onCheckout({ start: started, title: `Hold ${money(part.amount)} for ${part.itemName}` });
+              },
+              onError: keys.settle,
+            })}>Hold {money(part.amount)}</Button>
+          </li>
+        ))}
+      </ul>
+      {start.error && <p role="alert" className="mt-3 text-[13px] text-danger">{start.error.message}</p>}
     </Card>
   );
 }

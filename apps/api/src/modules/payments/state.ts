@@ -2,7 +2,8 @@ import type { NodeState, PaymentNode, PaymentOperation, SnapshotItem } from "@se
 import type { SignedVersion } from "../portal/index.js";
 import { IN_FLIGHT, type Allocation, type Operation } from "./operations.js";
 import { providerNamed } from "./providers/index.js";
-import type { paymentMethods, paymentRequests } from "./schema.js";
+import type { paymentMethods, paymentRequests, paymentSettlementSteps } from "./schema.js";
+import { settlePart, type PartMoney, type PartSettlement } from "./settlement.js";
 
 /*
  * Where each schedule part's money stands, worked out from the records every time (T3): nothing about
@@ -11,6 +12,8 @@ import type { paymentMethods, paymentRequests } from "./schema.js";
 
 type Request = typeof paymentRequests.$inferSelect;
 type Method = typeof paymentMethods.$inferSelect;
+/** A settlement step's row, with the signed version its settlement brings the money to, and where that settlement stands. */
+export type StepRow = typeof paymentSettlementSteps.$inferSelect & { versionNumber: number; settlementStatus: string };
 
 export const nodeId = (itemId: string, nodeKey: string) => `${itemId}:${nodeKey}`;
 
@@ -25,6 +28,20 @@ export interface NodeFacts {
   /** Payments (captures and charges) that reached this part, with how much of each. */
   payments: Array<{ operation: Operation; amount: number; refundable: number }>;
   openRequest: Request | null;
+  /**
+   * What the money on the part was last booked against (decisions 60, 61): the latest of its live hold's
+   * and payments' bookings, and of settlements whose every step for this part is done.
+   */
+  basis: { versionNumber: number; amount: number } | null;
+  /** The live hold can move to a new amount without the client (M5 decision 57): its saved method is there and the provider holds. */
+  canRehold: boolean;
+  /**
+   * Settling the latest signed version couldn't move the live hold to the new amount (refused, or the
+   * client didn't approve): the old hold stays, and the client is asked to hold the new amount (decision 57).
+   */
+  reholdFailed: boolean;
+  /** What settling the latest signed version would do to the part (settlement.ts); null when there's nothing to do. */
+  toSettle: (PartSettlement & { money: PartMoney }) | null;
 }
 
 export interface ProjectRecords {
@@ -33,6 +50,7 @@ export interface ProjectRecords {
   allocations: Allocation[];
   requests: Request[];
   methods: Method[];
+  steps: StepRow[];
 }
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
@@ -46,7 +64,7 @@ const canHold = (provider: string) => {
   }
 };
 
-export function projectState({ signed, operations, allocations, requests, methods }: ProjectRecords) {
+export function projectState({ signed, operations, allocations, requests, methods, steps }: ProjectRecords) {
   const byId = new Map(operations.map((operation) => [operation.id, operation]));
   const collectable = signed !== null && signed.snapshot.format === 2;
   const entries = new Map<string, { itemId: string; nodeKey: string; itemName: string; itemType: SnapshotItem["type"]; label: string; method: "hold" | "request"; owed: NodeFacts["owed"] }>();
@@ -92,6 +110,7 @@ export function projectState({ signed, operations, allocations, requests, method
     const openRequest = requests.find((request) => request.itemId === entry.itemId && request.nodeKey === entry.nodeKey && !request.paidAt && !request.cancelledAt) ?? null;
     const releasedNow = entry.owed !== null && ok(["release"]).some(({ allocation, operation }) =>
       allocation.versionNumber === entry.owed!.versionNumber && allocation.basisAmount === entry.owed!.amount && operation.reason !== "renewed");
+    const emptiedNow = entry.owed !== null && ok(["refund"]).some(({ allocation }) => allocation.versionNumber === entry.owed!.versionNumber && allocation.basisAmount === entry.owed!.amount);
     // S4 #5: renewing needs the hold's own method, still saved, with a provider that holds.
     const renewFrom = liveHold ?? expiredHold;
     const renewMethod = renewFrom?.methodId ? methods.find((method) => method.id === renewFrom.methodId) : undefined;
@@ -99,8 +118,45 @@ export function projectState({ signed, operations, allocations, requests, method
 
     // Money that moved against a different amount, or a part the latest signed version no longer owes (decision 47).
     const holding = liveHold !== null || charged - refunded > 0;
-    const basisShifted = mine.some(({ operation, allocation }) => ((operation.id === liveHold?.id) || payments.some((payment) => payment.operation.id === operation.id)) && allocation.basisAmount !== entry.owed?.amount);
-    const changed = holding && (entry.owed === null || basisShifted);
+    const moneyBooked = mine.filter(({ operation }) => operation.id === liveHold?.id || payments.some((payment) => payment.operation.id === operation.id)).map(({ allocation }) => allocation);
+    const latestBooking = moneyBooked.reduce<Allocation | null>((latest, allocation) => (!latest || allocation.versionNumber > latest.versionNumber ? allocation : latest), null);
+    // A settlement rebases the part once all its steps for the part are done (a failed one leaves the old basis).
+    // A difference request counts while it's paid or still for the latest signed version: one a newer version
+    // made stale is withdrawn, so its difference is worked out again from the earlier basis (decision 64).
+    const done = (step: StepRow) => {
+      if (step.kind === "collect") {
+        const request = requests.find((entryRequest) => entryRequest.id === step.requestId);
+        return !!request && (request.paidAt !== null || request.versionNumber === signed?.number);
+      }
+      return step.doneAt !== null || (step.operationId !== null && byId.get(step.operationId)?.status === "succeeded");
+    };
+    const partSteps = steps.filter((step) => step.itemId === entry.itemId && step.nodeKey === entry.nodeKey && step.retriedAt === null);
+    // Partly done (a refund split over payments, one piece refused): what was given back, or kept, already
+    // counts, so a newer version settles from there and not from the old basis (S2 review #3).
+    const settledVersions = [...new Set(partSteps.map((step) => step.settlementId))]
+      .map((id) => partSteps.filter((step) => step.settlementId === id))
+      .flatMap((mineSteps) => {
+        const first = mineSteps[0]!;
+        if (mineSteps.every(done)) return [{ versionNumber: first.versionNumber, amount: first.target }];
+        const givenBack = sum(mineSteps.filter((step) => step.kind === "refund" && done(step)).map((step) => step.amount));
+        return givenBack ? [{ versionNumber: first.versionNumber, amount: first.basisAmount - givenBack }] : [];
+      });
+    const latestSettled = settledVersions.reduce<{ versionNumber: number; amount: number } | null>((latest, entryBasis) => (!latest || entryBasis.versionNumber > latest.versionNumber ? entryBasis : latest), null);
+    const booked = latestBooking && { versionNumber: latestBooking.versionNumber, amount: latestBooking.basisAmount };
+    const basis = latestSettled && (!booked || latestSettled.versionNumber >= booked.versionNumber) ? latestSettled : booked;
+    const holdMethod = liveHold?.methodId ? methods.find((method) => method.id === liveHold.methodId) : undefined;
+    const canRehold = !!liveHold && !!holdMethod && !holdMethod.removedAt && canHold(liveHold.provider);
+    const reholdFailed = !!liveHold && partSteps.some((step) => step.kind === "rehold" && step.versionNumber === signed?.number && byId.get(step.operationId!)?.status === "failed");
+    // Money on the part, booked against something other than what's owed now, that settling would act on
+    // (decisions 47, 60; review #5: a difference a waiver covers isn't a change).
+    const money: PartMoney | null = holding && basis ? { basis: basis.amount, target: entry.owed?.amount ?? 0, held, paid: refundable, canRehold } : null;
+    const settled = money && settlePart(money);
+    const toSettle = money && settled && (settled.steps.length > 0 || settled.dueAfter > 0) ? { ...settled, money } : null;
+    const changed = toSettle !== null;
+    // A request is for the amount owed now; a settlement's difference request is for what its version added (decision 65).
+    const requestValid = !!openRequest && !!entry.owed && (openRequest.difference ? openRequest.versionNumber === entry.owed.versionNumber : openRequest.amount === entry.owed.amount);
+    // The most a live hold can be charged: the hold, or less once a settlement lowered it (decision 57).
+    const chargeable = liveHold ? Math.min(held, basis?.amount ?? held) : 0;
 
     let state: NodeState;
     let note: string | null = null;
@@ -112,20 +168,24 @@ export function projectState({ signed, operations, allocations, requests, method
           : status === "processing" ? "The payment provider is still processing this." : "Checking the result with the payment provider.";
     } else if (changed) {
       state = "changed";
-      note = entry.owed
-        ? "Changed after payment. Settling the difference isn't in Setti yet: release or refund it for now, and collect the new amount once that's done."
-        : "No longer approved in the latest signed version. Release or refund what was paid for it.";
+      note = reholdFailed ? "The hold couldn't be moved to the new amount, so the old one stays. Your client is asked to hold the new amount, or retry the settlement."
+        : entry.owed ? "Changed after payment. Settle the changes to bring it in line with the latest signed version."
+          : "No longer approved in the latest signed version. Settle the changes to release or refund it.";
+    } else if (openRequest?.difference && requestValid) {
+      state = "requested";
+      note = "The latest signed version added to this part; the difference has been requested.";
     } else if (liveHold) state = "held";
-    // A product charged in place of a hold and refunded in full under an earlier version is owed afresh
-    // by a newer one, as a released hold would be (decision 38: both ways behave alike).
-    else if (charged > 0 && !(entry.method === "hold" && refunded >= charged && entry.owed && !ok(["capture", "charge"]).some(({ allocation }) => allocation.versionNumber === entry.owed!.versionNumber))) {
+    // Refunded in full under an earlier version (or by settling one that dropped it), a part is owed afresh
+    // by a newer version, as a released hold is (decision 38; S2 review #1). Refunded in full under the
+    // latest version's terms (a cancelled order), it stays refunded in this version.
+    else if (charged > 0 && !(refunded >= charged && entry.owed && !emptiedNow)) {
       state = refunded >= charged ? "refunded" : "paid";
     }
     else if (entry.method === "hold") {
       state = releasedNow ? "released" : entry.owed ? "due" : "not_due";
       if (state === "due" && expiredHold) note = canRenew ? "The hold expired. Hold it again with the same payment method." : "The hold expired. Your client is asked to hold it again on their payments page.";
       if (state === "released") note = "Released. It isn't collected in this version; if a new version your client signs includes it, they're asked to hold it again.";
-    } else if (openRequest && entry.owed && openRequest.amount !== entry.owed.amount) {
+    } else if (openRequest && entry.owed && !requestValid) {
       state = "ready";
       note = "The amount changed since it was requested. Request it again to ask for the new amount.";
     } else state = openRequest ? "requested" : entry.owed ? "ready" : "not_due";
@@ -135,9 +195,11 @@ export function projectState({ signed, operations, allocations, requests, method
         itemId: entry.itemId, itemName: entry.itemName, itemType: entry.itemType, nodeKey: entry.nodeKey, label: entry.label, method: entry.method,
         amount: entry.owed?.amount ?? null, state, held, charged, refunded, refundable,
         holdExpiresAt: liveHold?.expiresAt?.toISOString() ?? null, requestId: openRequest?.id ?? null, note,
+        requestAmount: openRequest?.amount ?? null, requestFixed: !!openRequest?.difference && openRequest.versionNumber === signed?.number,
         canRenew: canRenew && (state === "held" || state === "due"),
+        chargeable,
       },
-      owed: entry.owed, liveHold, expiredHold, payments, openRequest,
+      owed: entry.owed, liveHold, expiredHold, payments, openRequest, basis, canRehold, reholdFailed, toSettle,
     });
   }
 

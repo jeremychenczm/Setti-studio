@@ -117,6 +117,8 @@ export const paymentRequests = pgTable("payment_requests", {
   nodeLabel: text("node_label").notNull(),
   amount: money("amount").notNull(),
   versionNumber: integer("version_number").notNull(),
+  /** Asks for what a settlement found the new version adds to the part (M5 decision 65), not the part's whole amount. */
+  difference: boolean("difference").notNull().default(false),
   /** The payment working on it now; cleared again if that payment fails. */
   operationId: uuid("operation_id").references(() => paymentOperations.id),
   requestedBy: uuid("requested_by").notNull().references(() => users.id),
@@ -125,6 +127,62 @@ export const paymentRequests = pgTable("payment_requests", {
   cancelledAt: at("cancelled_at"),
 }, (t) => [
   uniqueIndex("payment_requests_one_open").on(t.itemId, t.nodeKey).where(sql`${t.paidAt} IS NULL AND ${t.cancelledAt} IS NULL`),
+]);
+
+/**
+ * Settling one signed version's changes after payment (M5): one per project and version. "settled" means
+ * every provider step has ended and every difference request exists; whether those are paid shows apart.
+ */
+export const paymentSettlements = pgTable("payment_settlements", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  studioId: uuid("studio_id").notNull().references(() => studios.id, { onDelete: "cascade" }),
+  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  versionNumber: integer("version_number").notNull(),
+  status: text("status").notNull().default("settling"),
+  /** The Idempotency-Key of the request that started it: the same key gets this settlement back. */
+  clientKey: text("client_key").notNull(),
+  createdBy: uuid("created_by").notNull().references(() => users.id),
+  createdAt: at("created_at").notNull().defaultNow(),
+  settledAt: at("settled_at"),
+}, (t) => [
+  unique("payment_settlements_version_unique").on(t.projectId, t.versionNumber),
+  check("payment_settlements_status_valid", sql`${t.status} IN ('settling', 'settled', 'superseded')`),
+]);
+
+/**
+ * One step of a settlement for one part, with the facts it was worked out from (for the record) and how
+ * it was carried out: a provider operation, a difference request, or nothing to call (a lower charge limit).
+ * A part's basis moves to the settlement's version once all its steps are done (decision 61).
+ */
+export const paymentSettlementSteps = pgTable("payment_settlement_steps", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  studioId: uuid("studio_id").notNull().references(() => studios.id, { onDelete: "cascade" }),
+  settlementId: uuid("settlement_id").notNull().references(() => paymentSettlements.id, { onDelete: "cascade" }),
+  itemId: uuid("item_id").notNull().references(() => items.id),
+  nodeKey: text("node_key").notNull(),
+  itemName: text("item_name").notNull(),
+  nodeLabel: text("node_label").notNull(),
+  basisVersion: integer("basis_version").notNull(),
+  basisAmount: money("basis_amount").notNull(),
+  target: money("target").notNull(),
+  held: money("held").notNull(),
+  paid: money("paid").notNull(),
+  kind: text("kind").notNull(),
+  amount: money("amount").notNull(),
+  /** Part of a refund the studio kept (decision 59), and why. */
+  kept: money("kept").notNull().default(0),
+  keptReason: text("kept_reason"),
+  operationId: uuid("operation_id").references(() => paymentOperations.id),
+  requestId: uuid("request_id").references(() => paymentRequests.id),
+  /** For a step with no provider call: when it took effect. A step with an operation is done when that succeeds. */
+  doneAt: at("done_at"),
+  /** A failed step that was tried again (a new step row took its place): it no longer counts. */
+  retriedAt: at("retried_at"),
+  createdAt: at("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("payment_settlement_steps_part_idx").on(t.itemId, t.nodeKey),
+  check("payment_settlement_steps_kind_valid", sql`${t.kind} IN ('release', 'limit', 'rehold', 'refund', 'collect')`),
+  check("payment_settlement_steps_amounts", sql`${t.amount} >= 0 AND ${t.kept} >= 0 AND ${t.kept} <= ${t.amount}`),
 ]);
 
 /** Every HTTP call to a provider, for the record; the money logic never reads it. Secrets are left out. */

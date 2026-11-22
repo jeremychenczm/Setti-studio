@@ -3,13 +3,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { and, eq, sql } from "drizzle-orm";
-import type { CheckoutStart, ClientPayments, Item, PaymentNode, ProjectPayments, Version, VersionSummary } from "@setti/contracts";
+import type { CheckoutStart, ClientPayments, Item, PaymentNode, ProjectPayments, SettlementPreview, SettlementRecord, Version, VersionSummary } from "@setti/contracts";
 import { buildApp } from "../../app.js";
 import { studioMembers } from "../../shared/auth/index.js";
 import { db } from "../../shared/db/client.js";
 import { ORIGIN, signUp, signUpWithStudio } from "../../../test/helpers.js";
 import { fakeProvider } from "./providers/index.js";
-import { paymentOperations } from "./schema.js";
+import { paymentOperations, paymentRequests } from "./schema.js";
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -475,15 +475,15 @@ describe("fixes from the Step 1 review", () => {
     expect(refused.statusCode).toBe(409);
   });
 
-  it("asks for a fresh hold at the new amount after a changed product's hold is released (5)", async () => {
+  it("settles a changed product's hold instead of releasing it by hand (5, then M5 S2 review 5)", async () => {
     const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!]);
     await saveMethod(client, project.id);
     const sofa = await ok<Item>(await call(designer, "GET", `/api/items/${ids.Sofa}`));
     await ok(await call(designer, "PATCH", `/api/items/${ids.Sofa}`, { unitPrice: 110000, version: sofa.version }));
     await signVersion(designer, client, project.id);
-    await ok(await call(designer, "POST", `${studio(project.id)}/release`, { itemId: ids.Sofa, nodeKey: "full" }, key()));
-    const view = await clientView(client, project.id);
-    expect([part(view, ids.Sofa!).state, view.toHold.map((hold) => hold.amount)]).toEqual(["due", [110000]]);
+    const release = await call(designer, "POST", `${studio(project.id)}/release`, { itemId: ids.Sofa, nodeKey: "full" }, key());
+    expect([release.statusCode, release.json().message]).toEqual([409, expect.stringMatching(/Settle the changes/)]);
+    expect(part(await studioView(designer, project.id), ids.Sofa!)).toMatchObject({ state: "changed", held: 100000 });
   });
 
   it("doesn't complete an approval for an item a newer signed version dropped (6)", async () => {
@@ -644,5 +644,407 @@ describe("fixes from the final review", () => {
     const theirs = await clientView(second, project.id);
     expect(theirs.operations.every((operation) => operation.methodLabel === null)).toBe(true);
     expect(theirs.nodes.every((node) => node.note === null)).toBe(true);
+  });
+});
+
+describe("settling changes after payment: the preview (M5 Step 0)", () => {
+  it("lists each part with money whose amount V2 changed, with its steps and the totals; nothing moves", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!, PRODUCTS[1]!, PRODUCTS[2]!, PRODUCTS[3]!, { type: "service", name: "Site visits", unitPrice: 20000 }]);
+    await saveMethod(client, project.id); // Sofa 100000, Lamp 20000, Chair 30000 held
+    await ok(await call(designer, "POST", `${studio(project.id)}/requests`, { nodes: [{ itemId: ids["Design fee"], nodeKey: "full" }, { itemId: ids["Site visits"], nodeKey: "full" }] }));
+    const { requested, methods } = await clientView(client, project.id);
+    await ok(await call(client, "POST", `${portal(project.id)}/payments/pay`, { requestIds: requested.map((request) => request.id), methodId: methods[0]!.id }, key()));
+    const before = (await operationsOf(project.id)).length;
+
+    // V2: the sofa costs more, the chair less, the lamp is rejected; the fee goes down, the site visits up.
+    const set = async (id: string, unitPrice: number) => {
+      const item = await ok<Item>(await call(designer, "GET", `/api/items/${id}`));
+      await ok(await call(designer, "PATCH", `/api/items/${id}`, { unitPrice, version: item.version }));
+    };
+    await set(ids.Sofa!, 110000);
+    await set(ids.Chair!, 25000);
+    await set(ids["Design fee"]!, 45000);
+    await set(ids["Site visits"]!, 26000);
+    await signVersion(designer, client, project.id, [ids.Lamp!]);
+
+    const preview = await ok<{ version: number; parts: Array<{ itemName: string; before: { version: number; amount: number }; target: number; steps: Array<{ kind: string; amount: number }>; dueAfter: number }>; totals: Record<string, number>; blocked: string | null }>(
+      await call(designer, "GET", `${studio(project.id)}/settlement`));
+    const byName = Object.fromEntries(preview.parts.map((entry) => [entry.itemName, entry]));
+    expect(preview.version).toBe(2);
+    expect(byName.Sofa).toMatchObject({ before: { version: 1, amount: 100000 }, target: 110000, steps: [{ kind: "rehold", amount: 110000 }] });
+    expect(byName.Chair).toMatchObject({ target: 25000, steps: [{ kind: "limit", amount: 25000 }] }); // the hold stays; at most 25000 is charged
+    expect(byName.Lamp).toMatchObject({ target: 0, steps: [{ kind: "release", amount: 20000 }] });
+    expect(byName["Design fee"]).toMatchObject({ target: 45000, steps: [{ kind: "refund", amount: 5000 }] });
+    expect(byName["Site visits"]).toMatchObject({ target: 26000, steps: [{ kind: "collect", amount: 6000 }] });
+    expect(preview.totals).toEqual({ refund: 5000, release: 20000, collect: 6000 });
+    expect(preview.blocked).toBeNull();
+    expect((await operationsOf(project.id)).length).toBe(before); // a preview moves nothing
+
+    // A part whose saved method is gone can't be moved: it's released and left for the client to hold again.
+    await ok(await call(client, "DELETE", `${portal(project.id)}/payment-methods/${methods[0]!.id}`));
+    const without = await ok<typeof preview>(await call(designer, "GET", `${studio(project.id)}/settlement`));
+    expect(without.parts.find((entry) => entry.itemName === "Sofa")).toMatchObject({ steps: [{ kind: "release", amount: 100000 }], dueAfter: 110000 });
+
+    // Only the studio sees it.
+    expect((await call(client, "GET", `${studio(project.id)}/settlement`)).statusCode).toBe(403);
+  });
+});
+
+describe("settling changes after payment (M5 Steps 1 and 2)", () => {
+  const reprice = async (designer: Person, id: string, unitPrice: number) => {
+    const item = await ok<Item>(await call(designer, "GET", `/api/items/${id}`));
+    await ok(await call(designer, "PATCH", `/api/items/${id}`, { unitPrice, version: item.version }));
+  };
+  const settlementOf = async (designer: Person, projectId: string) => ok<SettlementPreview>(await call(designer, "GET", `${studio(projectId)}/settlement`));
+  /** Look at the settlement, then settle it as shown. */
+  async function settleNow(designer: Person, projectId: string, keep: object[] = [], idempotencyKey = key()) {
+    const { fingerprint } = await settlementOf(designer, projectId);
+    return call(designer, "POST", `${studio(projectId)}/settlement`, { fingerprint, keep }, idempotencyKey);
+  }
+  const retry = (designer: Person, projectId: string, idempotencyKey = key()) => call(designer, "POST", `${studio(projectId)}/settlement/retry`, undefined, idempotencyKey);
+  /** A part's steps in the newest settlement: kind, amount, status. */
+  const stepsOf = (view: { settlements: SettlementRecord[] }, itemId: string) =>
+    view.settlements[0]!.parts.find((entry) => entry.itemId === itemId)!.steps.map((step) => [step.kind, step.amount, step.status]);
+  /** The client pays every open request with their saved method. */
+  async function payRequests(client: Person, projectId: string) {
+    const { requested, methods } = await clientView(client, projectId);
+    return ok<ClientPayments>(await call(client, "POST", `${portal(projectId)}/payments/pay`, { requestIds: requested.map((request) => request.id), methodId: methods[0]!.id }, key()));
+  }
+  const refused = (message: string) => ({ kind: "rejected" as const, code: "REFUSED", message });
+
+  it("doesn't call a part changed, or ask for more, when the studio charged less and the price stayed", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!]);
+    await saveMethod(client, project.id);
+    await ok(await call(designer, "POST", `${studio(project.id)}/capture`, { itemId: ids.Sofa, nodeKey: "full", amount: 90000, reason: "lower_price" }, key()));
+    await signVersion(designer, client, project.id); // V2, same price
+    expect(part(await studioView(designer, project.id), ids.Sofa!).state).toBe("paid");
+    expect((await settlementOf(designer, project.id)).parts).toEqual([]);
+  });
+
+  it("settles V2 step by step and books each part at its new amount; V3 then settles from V2", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!, PRODUCTS[1]!, PRODUCTS[2]!, PRODUCTS[3]!, { type: "service", name: "Site visits", unitPrice: 20000 }]);
+    await saveMethod(client, project.id); // Sofa 100000, Lamp 20000, Chair 30000 held
+    await ok(await call(designer, "POST", `${studio(project.id)}/requests`, { nodes: [{ itemId: ids["Design fee"], nodeKey: "full" }, { itemId: ids["Site visits"], nodeKey: "full" }] }));
+    await payRequests(client, project.id);
+    const oldSofa = (await liveHoldOf(project.id, ids.Sofa!))!;
+    await reprice(designer, ids.Sofa!, 110000);
+    await reprice(designer, ids.Chair!, 25000);
+    await reprice(designer, ids["Design fee"]!, 45000);
+    await reprice(designer, ids["Site visits"]!, 26000);
+    await signVersion(designer, client, project.id, [ids.Lamp!]);
+    expect(part(await studioView(designer, project.id), ids.Sofa!).note).toMatch(/Settle the changes/);
+
+    const settled = await ok<SettlementPreview>(await settleNow(designer, project.id));
+    expect([settled.parts, settled.settlements[0]!.version, settled.settlements[0]!.status]).toEqual([[], 2, "settled"]);
+    expect(stepsOf(settled, ids.Sofa!)).toEqual([["rehold", 110000, "done"]]);
+    expect(stepsOf(settled, ids.Chair!)).toEqual([["limit", 25000, "done"]]);
+    expect(stepsOf(settled, ids.Lamp!)).toEqual([["release", 20000, "done"]]);
+    expect(stepsOf(settled, ids["Design fee"]!)).toEqual([["refund", 5000, "done"]]);
+    expect(stepsOf(settled, ids["Site visits"]!)).toEqual([["collect", 6000, "done"]]);
+    // The new hold went in first; the old one was released after it.
+    expect([(await liveHoldOf(project.id, ids.Sofa!))!.amount, fakeProvider().find(oldSofa.providerRef!)!.status]).toEqual([110000, "released"]);
+
+    const view = await studioView(designer, project.id);
+    expect(part(view, ids.Sofa!)).toMatchObject({ state: "held", held: 110000, chargeable: 110000 });
+    expect(part(view, ids.Chair!)).toMatchObject({ state: "held", held: 30000, chargeable: 25000 });
+    expect(part(view, ids.Lamp!)).toMatchObject({ state: "not_due", held: 0 });
+    expect(part(view, ids["Design fee"]!)).toMatchObject({ state: "paid", refundable: 45000 });
+    expect(part(view, ids["Site visits"]!)).toMatchObject({ state: "requested" });
+
+    // The client sees what changed and pays the difference like any request.
+    const theirs = await clientView(client, project.id);
+    expect(theirs.settlements[0]!.parts.map((entry) => [entry.itemName, entry.steps.map((step) => step.kind)])).toEqual([
+      ["Sofa", ["rehold"]], ["Lamp", ["release"]], ["Chair", ["limit"]], ["Design fee", ["refund"]], ["Site visits", ["collect"]],
+    ]);
+    expect(theirs.requested.map((request) => [request.itemName, request.amount])).toEqual([["Site visits", 6000]]);
+    expect(part(await payRequests(client, project.id), ids["Site visits"]!)).toMatchObject({ state: "paid", charged: 26000 });
+
+    // Charging follows the new amounts.
+    expect((await call(designer, "POST", `${studio(project.id)}/capture`, { itemId: ids.Chair, nodeKey: "full", amount: 25001, reason: "other" }, key())).statusCode).toBe(400);
+    expect(part(await ok<ProjectPayments>(await call(designer, "POST", `${studio(project.id)}/capture`, { itemId: ids.Chair, nodeKey: "full", amount: 25000 }, key())), ids.Chair!).state).toBe("paid");
+
+    // V3 drops the site visits: worked out from V2's 260.00, refunded from both of its payments.
+    await signVersion(designer, client, project.id, [ids.Lamp!, ids["Site visits"]!]);
+    const third = await settlementOf(designer, project.id);
+    expect(third.parts.map((entry) => [entry.itemName, entry.before, entry.steps])).toEqual([["Site visits", { version: 2, amount: 26000 }, [{ kind: "refund", amount: 26000 }]]]);
+    const thirdDone = await ok<SettlementPreview>(await settleNow(designer, project.id));
+    expect(stepsOf(thirdDone, ids["Site visits"]!)).toEqual([["refund", 20000, "done"], ["refund", 6000, "done"]]);
+    expect(part(await studioView(designer, project.id), ids["Site visits"]!)).toMatchObject({ state: "refunded", refundable: 0 });
+  });
+
+  it("lets one step fail without stopping the rest, retries only that one, and moves money once per key", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!, PRODUCTS[3]!]);
+    await saveMethod(client, project.id);
+    await ok(await call(designer, "POST", `${studio(project.id)}/requests`, { nodes: [{ itemId: ids["Design fee"], nodeKey: "full" }] }));
+    await payRequests(client, project.id);
+    await reprice(designer, ids["Design fee"]!, 40000);
+    await signVersion(designer, client, project.id, [ids.Sofa!]);
+
+    fakeProvider().script("refund", refused("Not enough balance"));
+    const settleKey = key();
+    const first = await ok<SettlementPreview>(await settleNow(designer, project.id, [], settleKey));
+    expect(first.settlements[0]!.status).toBe("settling");
+    expect(stepsOf(first, ids.Sofa!)).toEqual([["release", 100000, "done"]]);
+    expect(stepsOf(first, ids["Design fee"]!)).toEqual([["refund", 10000, "failed"]]);
+    expect(first.settlements[0]!.parts[1]!.steps[0]!.failure).toMatch(/Not enough balance/);
+    expect(first.parts.map((entry) => entry.itemName)).toEqual(["Design fee"]);
+
+    // Only the settlement moves that part's money while it's unfinished.
+    expect((await call(designer, "POST", `${studio(project.id)}/refund`, { itemId: ids["Design fee"], nodeKey: "full", amount: 1000 }, key())).statusCode).toBe(409);
+    // The same key reports the same settlement; another key can't settle V2 again.
+    const calls = fakeProvider().calls.length;
+    expect((await call(designer, "POST", `${studio(project.id)}/settlement`, { fingerprint: "unchanged", keep: [] }, settleKey)).statusCode).toBe(200);
+    expect((await settleNow(designer, project.id)).statusCode).toBe(409);
+
+    const retryKey = key();
+    const retried = await ok<SettlementPreview>(await retry(designer, project.id, retryKey));
+    expect(retried.settlements[0]!.status).toBe("settled");
+    expect(stepsOf(retried, ids["Design fee"]!)).toEqual([["refund", 10000, "retried"], ["refund", 10000, "done"]]);
+    expect((await retry(designer, project.id, retryKey)).statusCode).toBe(200);
+    expect(fakeProvider().calls.slice(calls).map((entry) => entry.call)).toEqual(["refund"]);
+    expect((await retry(designer, project.id)).statusCode).toBe(400); // nothing left to retry
+    expect(part(await studioView(designer, project.id), ids["Design fee"]!)).toMatchObject({ state: "paid", refundable: 40000 });
+
+    // The retried refund booked the part at V2's 400.00: a rise in V3 asks for the 50.00 above it.
+    await reprice(designer, ids["Design fee"]!, 45000);
+    await signVersion(designer, client, project.id, [ids.Sofa!]);
+    expect((await settlementOf(designer, project.id)).parts.map((entry) => [entry.before, entry.steps])).toEqual([[{ version: 2, amount: 40000 }, [{ kind: "collect", amount: 5000 }]]]);
+  });
+
+  it("keeps part of a refund only with a reason and never more than the refund, and never refunds it later", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[3]!]);
+    await ok(await call(designer, "POST", `${studio(project.id)}/requests`, { nodes: [{ itemId: ids["Design fee"], nodeKey: "full" }] }));
+    const asked = await clientView(client, project.id);
+    const start = await ok<CheckoutStart>(await call(client, "POST", `${portal(project.id)}/payments/checkout/start`, { target: { kind: "requests", requestIds: [asked.requested[0]!.id] } }, key()));
+    await ok(await approveAndFinish(client, project.id, start));
+    await reprice(designer, ids["Design fee"]!, 30000);
+    await signVersion(designer, client, project.id); // refund 200.00
+
+    const keep = (amount: number, reason?: string) => [{ itemId: ids["Design fee"], nodeKey: "full", amount, ...(reason && { reason }) }];
+    expect((await settleNow(designer, project.id, keep(5000))).statusCode).toBe(400);
+    expect((await settleNow(designer, project.id, keep(20001, "restocking_fee"))).statusCode).toBe(400);
+    const done = await ok<SettlementPreview>(await settleNow(designer, project.id, keep(5000, "restocking_fee")));
+    expect(stepsOf(done, ids["Design fee"]!)).toEqual([["refund", 15000, "done"], ["refund", 5000, "done"]]);
+    expect(done.settlements[0]!.parts[0]!.steps[1]).toMatchObject({ kept: 5000, keptReason: "restocking_fee" });
+    expect(part(await studioView(designer, project.id), ids["Design fee"]!)).toMatchObject({ state: "paid", refundable: 35000 });
+
+    await reprice(designer, ids["Design fee"]!, 20000);
+    await signVersion(designer, client, project.id);
+    expect((await settlementOf(designer, project.id)).parts[0]!.steps).toEqual([{ kind: "refund", amount: 10000 }]); // 300.00 → 200.00, the kept 50.00 stays kept
+  });
+
+  it("keeps the old hold when moving it up is refused, and lets the client hold the new amount in its place", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!, PRODUCTS[2]!]);
+    await saveMethod(client, project.id);
+    const old = (await liveHoldOf(project.id, ids.Sofa!))!;
+    await reprice(designer, ids.Sofa!, 120000);
+    await reprice(designer, ids.Chair!, 25000);
+    await signVersion(designer, client, project.id);
+    fakeProvider().script("hold", refused("Card declined"));
+    const first = await ok<SettlementPreview>(await settleNow(designer, project.id));
+    expect([stepsOf(first, ids.Sofa!), stepsOf(first, ids.Chair!)]).toEqual([[["rehold", 120000, "failed"]], [["limit", 25000, "done"]]]);
+    expect(part(await studioView(designer, project.id), ids.Sofa!)).toMatchObject({ state: "changed", held: 100000, chargeable: 100000 });
+    // Final review #4: a part whose own steps are done can be let go by hand while another part's step is unfinished.
+    expect(part(await ok<ProjectPayments>(await call(designer, "POST", `${studio(project.id)}/release`, { itemId: ids.Chair, nodeKey: "full" }, key())), ids.Chair!).state).toBe("released");
+
+    const theirs = await clientView(client, project.id);
+    expect(theirs.toHold).toEqual([{ itemId: ids.Sofa, nodeKey: "full", itemName: "Sofa", amount: 120000, replaces: 100000 }]);
+    const start = await ok<CheckoutStart>(await call(client, "POST", `${portal(project.id)}/payments/checkout/start`, { target: { kind: "hold", itemId: ids.Sofa, nodeKey: "full" } }, key()));
+    expect(part(await ok<ClientPayments>(await approveAndFinish(client, project.id, start)), ids.Sofa!)).toMatchObject({ state: "held", held: 120000 });
+    expect(fakeProvider().find(old.providerRef!)!.status).toBe("released");
+    // The refused step got there another way: the record says it isn't needed, not that it failed (final review #1).
+    const after = await settlementOf(designer, project.id);
+    expect([after.settlements[0]!.status, stepsOf(after, ids.Sofa!)]).toEqual(["settled", [["rehold", 120000, "not_needed"]]]);
+  });
+
+  it("works a newer version out from the last basis: an unpaid difference is withdrawn, an unfinished settlement superseded", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!, PRODUCTS[3]!]);
+    await saveMethod(client, project.id);
+    await ok(await call(designer, "POST", `${studio(project.id)}/requests`, { nodes: [{ itemId: ids["Design fee"], nodeKey: "full" }] }));
+    await payRequests(client, project.id);
+    await reprice(designer, ids["Design fee"]!, 55000);
+    await reprice(designer, ids.Sofa!, 120000);
+    await signVersion(designer, client, project.id);
+    fakeProvider().script("hold", refused("Card declined"));
+    const second = await ok<SettlementPreview>(await settleNow(designer, project.id)); // asks for 50.00 more; the sofa's new hold is refused
+    expect(second.settlements[0]!.status).toBe("settling");
+
+    await reprice(designer, ids["Design fee"]!, 60000);
+    await signVersion(designer, client, project.id); // V3, before the client paid the 50.00
+    const third = await settlementOf(designer, project.id);
+    expect(third.settlements.map((entry) => [entry.version, entry.status])).toEqual([[2, "superseded"]]);
+    const [withdrawn] = await db.select().from(paymentRequests).where(and(eq(paymentRequests.projectId, project.id), eq(paymentRequests.difference, true)));
+    expect(withdrawn!.cancelledAt).not.toBeNull();
+    expect(third.parts.map((entry) => [entry.itemName, entry.before, entry.steps])).toEqual([
+      ["Sofa", { version: 1, amount: 100000 }, [{ kind: "rehold", amount: 120000 }]],
+      ["Design fee", { version: 1, amount: 50000 }, [{ kind: "collect", amount: 10000 }]],
+    ]);
+    expect((await clientView(client, project.id)).requested).toEqual([]); // the 50.00 is no longer asked for
+    expect((await retry(designer, project.id)).statusCode).toBe(400);
+
+    await ok(await settleNow(designer, project.id));
+    const asks = await db.select().from(paymentRequests).where(and(eq(paymentRequests.projectId, project.id), eq(paymentRequests.difference, true))).orderBy(paymentRequests.requestedAt);
+    expect(asks.map((request) => [request.amount, request.versionNumber, request.cancelledAt !== null])).toEqual([[5000, 2, true], [10000, 3, false]]);
+    const theirs = await clientView(client, project.id);
+    expect(theirs.requested.map((request) => request.amount)).toEqual([10000]);
+    // V2's record: the withdrawn difference and the abandoned hold read as no longer needed (final review #3).
+    const v2 = theirs.settlements.find((entry) => entry.version === 2)!;
+    expect(v2.parts.map((entry) => entry.steps.map((step) => [step.kind, step.status]))).toEqual([[["rehold", "not_needed"]], [["collect", "not_needed"]]]);
+  });
+
+  it("settles a provider that can't hold by refunding or asking for more", async () => {
+    process.env.PAYMENT_PROVIDER = "fake-no-hold";
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!, PRODUCTS[1]!]);
+    await saveMethod(client, project.id); // charged at once
+    await reprice(designer, ids.Sofa!, 90000);
+    await reprice(designer, ids.Lamp!, 25000);
+    await signVersion(designer, client, project.id);
+    // The refund's answer is lost twice (the first try and the page's check): the settlement stays open until it's found.
+    fakeProvider("fake-no-hold").script("refund", { kind: "unknown", message: "timeout" });
+    fakeProvider("fake-no-hold").script("refund", { kind: "unknown", message: "timeout again" });
+    const waiting = await ok<SettlementPreview>(await settleNow(designer, project.id));
+    expect([stepsOf(waiting, ids.Sofa!), waiting.settlements[0]!.status]).toEqual([[["refund", 10000, "moving"]], "settling"]);
+    const done = await settlementOf(designer, project.id);
+    expect([stepsOf(done, ids.Sofa!), stepsOf(done, ids.Lamp!), done.settlements[0]!.status]).toEqual([[["refund", 10000, "done"]], [["collect", 5000, "done"]], "settled"]);
+    expect((await clientView(client, project.id)).requested.map((request) => [request.itemName, request.amount])).toEqual([["Lamp", 5000]]);
+  });
+
+  it("releases a hold it can't move without a saved method, and asks the client to hold the new amount", async () => {
+    process.env.PAYMENT_PROVIDER = "fake-no-saved";
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!]);
+    const start = await ok<CheckoutStart>(await call(client, "POST", `${portal(project.id)}/payments/checkout/start`, { target: { kind: "hold", itemId: ids.Sofa, nodeKey: "full" } }, key()));
+    await ok(await approveAndFinish(client, project.id, start));
+    await reprice(designer, ids.Sofa!, 120000);
+    await signVersion(designer, client, project.id);
+    expect((await settlementOf(designer, project.id)).parts[0]).toMatchObject({ steps: [{ kind: "release", amount: 100000 }], dueAfter: 120000 });
+    const done = await ok<SettlementPreview>(await settleNow(designer, project.id));
+    expect([stepsOf(done, ids.Sofa!), done.settlements[0]!.status]).toEqual([[["release", 100000, "done"]], "settled"]);
+    expect((await clientView(client, project.id)).toHold).toEqual([{ itemId: ids.Sofa, nodeKey: "full", itemName: "Sofa", amount: 120000, replaces: null }]);
+  });
+
+  it("refuses a stale preview, waits for money still moving, and lets only the studio settle", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[3]!, { type: "service", name: "Site visits", unitPrice: 20000 }]);
+    await ok(await call(designer, "POST", `${studio(project.id)}/requests`, { nodes: [{ itemId: ids["Design fee"], nodeKey: "full" }] }));
+    const asked = await clientView(client, project.id);
+    const paid = await ok<CheckoutStart>(await call(client, "POST", `${portal(project.id)}/payments/checkout/start`, { target: { kind: "requests", requestIds: [asked.requested[0]!.id] }, saveMethod: true }, key()));
+    await ok(await approveAndFinish(client, project.id, paid));
+    await reprice(designer, ids["Design fee"]!, 40000);
+    await signVersion(designer, client, project.id);
+
+    // The client is in the middle of paying another part: settling waits.
+    await ok(await call(designer, "POST", `${studio(project.id)}/requests`, { nodes: [{ itemId: ids["Site visits"], nodeKey: "full" }] }));
+    const visits = (await clientView(client, project.id)).requested[0]!;
+    const paying = await ok<CheckoutStart>(await call(client, "POST", `${portal(project.id)}/payments/checkout/start`, { target: { kind: "requests", requestIds: [visits.id] } }, key()));
+    expect((await settlementOf(designer, project.id)).blocked).toMatch(/still moving/);
+    expect((await settleNow(designer, project.id)).statusCode).toBe(409);
+    await ok(await call(client, "POST", `${portal(project.id)}/payments/checkout/cancel`, { operationId: paying.operationId }));
+
+    // Things changed after the studio looked (a newer version signed): settle what they saw, or nothing.
+    const { fingerprint } = await settlementOf(designer, project.id);
+    await reprice(designer, ids["Design fee"]!, 35000);
+    await signVersion(designer, client, project.id);
+    expect((await call(designer, "POST", `${studio(project.id)}/settlement`, { fingerprint, keep: [] }, key())).statusCode).toBe(409);
+
+    const other = await signUpWithStudio(app);
+    const fresh = await settlementOf(designer, project.id);
+    expect((await call(other, "POST", `${studio(project.id)}/settlement`, { fingerprint: fresh.fingerprint, keep: [] }, key())).statusCode).toBe(404);
+    expect((await call(client, "POST", `${studio(project.id)}/settlement`, { fingerprint: fresh.fingerprint, keep: [] }, key())).statusCode).toBe(403);
+    expect((await call(client, "POST", `${studio(project.id)}/settlement/retry`, undefined, key())).statusCode).toBe(403);
+    expect(stepsOf(await ok<SettlementPreview>(await settleNow(designer, project.id)), ids["Design fee"]!)).toEqual([["refund", 15000, "done"]]);
+  });
+
+  /** The client pays every open request through the provider's checkout, saving the method by default. */
+  async function payByCheckout(client: Person, projectId: string, saveMethod = true) {
+    const { requested } = await clientView(client, projectId);
+    const start = await ok<CheckoutStart>(await call(client, "POST", `${portal(projectId)}/payments/checkout/start`, { target: { kind: "requests", requestIds: requested.map((request) => request.id) }, saveMethod }, key()));
+    return ok<ClientPayments>(await approveAndFinish(client, projectId, start));
+  }
+  const ask = (designer: Person, projectId: string, itemId: string) => call(designer, "POST", `${studio(projectId)}/requests`, { nodes: [{ itemId, nodeKey: "full" }] });
+
+  it("asks again for a requested part refunded by settling a version that dropped it, once a newer one approves it (S2 review 1)", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[3]!]);
+    await ok(await ask(designer, project.id, ids["Design fee"]!));
+    await payByCheckout(client, project.id);
+    await signVersion(designer, client, project.id, [ids["Design fee"]!]); // V2 rejects it
+    expect(stepsOf(await ok<SettlementPreview>(await settleNow(designer, project.id)), ids["Design fee"]!)).toEqual([["refund", 50000, "done"]]);
+    await signVersion(designer, client, project.id); // V3 approves it again
+    expect(part(await studioView(designer, project.id), ids["Design fee"]!).state).toBe("ready");
+    expect(part(await ok<ProjectPayments>(await ask(designer, project.id, ids["Design fee"]!)), ids["Design fee"]!).state).toBe("requested");
+  });
+
+  it("keeps a hold let go after settling let go in that version (S2 review 2)", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[2]!]);
+    await saveMethod(client, project.id);
+    await reprice(designer, ids.Chair!, 25000);
+    await signVersion(designer, client, project.id);
+    await ok(await settleNow(designer, project.id)); // the hold stays, limited to 250.00
+    const released = await ok<ProjectPayments>(await call(designer, "POST", `${studio(project.id)}/release`, { itemId: ids.Chair, nodeKey: "full" }, key()));
+    expect(part(released, ids.Chair!).state).toBe("released");
+    expect((await clientView(client, project.id)).toHold).toEqual([]);
+  });
+
+  it("refunds every payment on a part let go where the provider can't hold, and doesn't ask for it again (S2 review 2)", async () => {
+    process.env.PAYMENT_PROVIDER = "fake-no-hold";
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[0]!]);
+    await saveMethod(client, project.id); // charged 1,000.00 at once
+    await reprice(designer, ids.Sofa!, 120000);
+    await signVersion(designer, client, project.id);
+    await ok(await settleNow(designer, project.id)); // asks for 200.00 more
+    await payRequests(client, project.id);
+    const released = await ok<ProjectPayments>(await call(designer, "POST", `${studio(project.id)}/release`, { itemId: ids.Sofa, nodeKey: "full" }, key()));
+    expect(part(released, ids.Sofa!)).toMatchObject({ state: "refunded", charged: 120000, refunded: 120000, refundable: 0 });
+    expect((await clientView(client, project.id)).toHold).toEqual([]);
+  });
+
+  it("settles a newer version from what a partly refused settlement already refunded (S2 review 3)", async () => {
+    const { designer, client, project, ids } = await signedProject([{ type: "service", name: "Site visits", unitPrice: 20000 }]);
+    await ok(await ask(designer, project.id, ids["Site visits"]!));
+    await payByCheckout(client, project.id);
+    await reprice(designer, ids["Site visits"]!, 26000);
+    await signVersion(designer, client, project.id);
+    await ok(await settleNow(designer, project.id));
+    await payRequests(client, project.id); // paid 200.00 + 60.00
+    await reprice(designer, ids["Site visits"]!, 5000);
+    await signVersion(designer, client, project.id); // V3: refund 210.00, as 200.00 + 10.00
+    fakeProvider().script("refund", refused("Not enough balance")); // the 200.00 piece is refused, the 10.00 goes through
+    expect(stepsOf(await ok<SettlementPreview>(await settleNow(designer, project.id)), ids["Site visits"]!)).toEqual([["refund", 20000, "failed"], ["refund", 1000, "done"]]);
+    await reprice(designer, ids["Site visits"]!, 30000);
+    await signVersion(designer, client, project.id); // V4 before retrying: 250.00 is paid now, so 50.00 more
+    expect((await settlementOf(designer, project.id)).parts.map((entry) => [entry.before, entry.steps])).toEqual([[{ version: 3, amount: 25000 }, [{ kind: "collect", amount: 5000 }]]]);
+  });
+
+  it("won't withdraw a difference that settling asked for (S2 review 4)", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[3]!]);
+    await ok(await ask(designer, project.id, ids["Design fee"]!));
+    await payByCheckout(client, project.id);
+    await reprice(designer, ids["Design fee"]!, 55000);
+    await signVersion(designer, client, project.id);
+    await ok(await settleNow(designer, project.id));
+    const { requestId } = part(await studioView(designer, project.id), ids["Design fee"]!);
+    expect((await call(designer, "POST", `${studio(project.id)}/requests/${requestId}/cancel`)).statusCode).toBe(409);
+  });
+
+  it("won't refund by hand a part whose amount a newer version changed (S2 review 5)", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[3]!]);
+    await ok(await ask(designer, project.id, ids["Design fee"]!));
+    await payByCheckout(client, project.id);
+    await reprice(designer, ids["Design fee"]!, 40000);
+    await signVersion(designer, client, project.id);
+    expect((await call(designer, "POST", `${studio(project.id)}/refund`, { itemId: ids["Design fee"], nodeKey: "full", amount: 10000 }, key())).statusCode).toBe(409);
+  });
+
+  it("withdraws an unpaid difference once a newer version is signed with nothing to settle, and won't request a paid part (S2 review 6)", async () => {
+    const { designer, client, project, ids } = await signedProject([PRODUCTS[3]!]);
+    await ok(await ask(designer, project.id, ids["Design fee"]!));
+    await payByCheckout(client, project.id);
+    await reprice(designer, ids["Design fee"]!, 55000);
+    await signVersion(designer, client, project.id);
+    await ok(await settleNow(designer, project.id)); // asks for 50.00
+    await reprice(designer, ids["Design fee"]!, 50000);
+    await signVersion(designer, client, project.id); // V3: back to 500.00, nothing to settle
+    expect(part(await studioView(designer, project.id), ids["Design fee"]!)).toMatchObject({ state: "paid", requestId: null });
+    const [asked] = await db.select().from(paymentRequests).where(and(eq(paymentRequests.projectId, project.id), eq(paymentRequests.difference, true)));
+    expect(asked!.cancelledAt).not.toBeNull();
+    expect((await ask(designer, project.id, ids["Design fee"]!)).statusCode).toBe(400);
   });
 });

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { CheckoutStart, ClientPayments, ProjectPayments, type CaptureInput, type NodeRef, type RefundInput, type StartCheckout } from "@setti/contracts";
+import { CheckoutStart, ClientPayments, ProjectPayments, SettlementPreview, type CaptureInput, type NodeRef, type RefundInput, type SettleInput, type StartCheckout } from "@setti/contracts";
 import { api, ApiRequestError } from "../../shared/api/client";
 
 /*
@@ -124,7 +124,10 @@ function useStudioMove<T>(projectId: string, path: string, keyed: boolean) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ body, key }: { body: T; key?: string }) => api(`/projects/${projectId}/payments/${path}`, ProjectPayments, { method: "POST", body, headers: keyed && key ? withKey(key) : undefined }),
-    onSuccess: (payments) => queryClient.setQueryData(studioKey(projectId), payments),
+    onSuccess: (payments) => {
+      queryClient.setQueryData(studioKey(projectId), payments);
+      return queryClient.invalidateQueries({ queryKey: settlementKey(projectId) });
+    },
     onError: () => queryClient.invalidateQueries({ queryKey: studioKey(projectId) }),
   });
 }
@@ -151,3 +154,34 @@ export function useCancelRequest(projectId: string) {
     onSuccess: (payments) => queryClient.setQueryData(studioKey(projectId), payments),
   });
 }
+
+// ── Settling changes after payment (M5) ─────────────────────────────────────
+
+const settlementKey = (projectId: string) => ["settlement", projectId];
+const stepsMoving = (data: SettlementPreview | undefined) => !!data?.settlements.some((settlement) => settlement.parts.some((part) => part.steps.some((step) => step.status === "moving")));
+
+/** What settling the latest signed version would do, and the settlements so far. */
+export const useSettlement = (projectId: string) =>
+  useQuery({
+    queryKey: settlementKey(projectId),
+    queryFn: () => api(`/projects/${projectId}/payments/settlement`, SettlementPreview),
+    // Look again while money moves: a settlement waiting on it, or its own steps still out with the provider.
+    refetchInterval: (query) => (stepsMoving(query.state.data) || query.state.data?.blocked ? POLL_MS : false),
+  });
+
+/** Settling moves money on every part at once: the parts list reloads with it. */
+function useSettlementMove<T>(projectId: string, path: string) {
+  const queryClient = useQueryClient();
+  const reloadParts = () => queryClient.invalidateQueries({ queryKey: studioKey(projectId) });
+  return useMutation({
+    mutationFn: ({ body, key }: { body?: T; key: string }) => api(`/projects/${projectId}/payments/${path}`, SettlementPreview, { method: "POST", body, headers: withKey(key) }),
+    onSuccess: (settlement) => {
+      queryClient.setQueryData(settlementKey(projectId), settlement);
+      return reloadParts();
+    },
+    onError: () => Promise.all([queryClient.invalidateQueries({ queryKey: settlementKey(projectId) }), reloadParts()]),
+  });
+}
+
+export const useSettle = (projectId: string) => useSettlementMove<SettleInput>(projectId, "settlement");
+export const useRetrySettlement = (projectId: string) => useSettlementMove<never>(projectId, "settlement/retry");

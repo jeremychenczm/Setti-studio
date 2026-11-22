@@ -25,8 +25,12 @@ function moneyLine(node: PaymentNode, money: (cents: number) => string) {
   // The state already says "Held" or "Paid"; the amounts don't repeat it.
   const until = node.holdExpiresAt ? ` until ${day.format(new Date(node.holdExpiresAt))}` : "";
   if (node.held) parts.push(node.state === "held" ? `${money(node.held)}${until}` : `${money(node.held)} held${until}`);
+  // A settlement limited what the hold can be charged (M5): say so next to the hold.
+  if (node.held && node.chargeable < node.held && node.state === "held") parts.push(`at most ${money(node.chargeable)} charged`);
   if (node.charged) parts.push(node.state === "paid" && !node.refunded ? money(node.charged) : `${money(node.charged)} charged`);
   if (node.refunded) parts.push(`${money(node.refunded)} refunded`);
+  // A difference settling asked for, on a part paid before: say how much more.
+  if (node.state === "requested" && node.charged && node.requestAmount) parts.push(`${money(node.requestAmount)} more requested`);
   if (!parts.length && node.amount !== null) parts.push(money(node.amount));
   // After a change the client signed: what's owed now, next to what moved before.
   if (node.state === "changed" && node.amount !== null) parts.push(`now ${money(node.amount)}`);
@@ -34,7 +38,7 @@ function moneyLine(node: PaymentNode, money: (cents: number) => string) {
 }
 
 /** What the client reads for a part that changed after they paid; the studio's note says what the studio can do. */
-const CLIENT_CHANGED = "This changed after you paid. The studio will settle the difference with you.";
+const CLIENT_CHANGED = "This changed after you paid. The studio settles the difference with you; you'll see it under Changes after payment.";
 
 /** Each schedule part with its state and money, one line each. `actions` adds the studio's buttons. */
 export function PartsList({ nodes, money, side, actions, holds = true }: {
@@ -87,6 +91,14 @@ const STATUS: Partial<Record<PaymentOperation["status"], string>> = {
   needs_review: "Needs checking",
 };
 
+/** A renewal and the hold it replaced read as such; so does a hold a settlement moved to a new amount. */
+function title(operation: PaymentOperation) {
+  if (operation.reason === "renewal") return "Hold renewed";
+  if (operation.reason === "renewed") return "Previous hold released";
+  if (operation.reason === "settlement" && operation.kind === "hold") return "Hold for the new amount";
+  return KIND[operation.kind];
+}
+
 /** Every movement of money, newest first. The studio also sees fees and why something failed. */
 export function History({ operations, money, side, onNotDone }: {
   operations: PaymentOperation[];
@@ -102,7 +114,7 @@ export function History({ operations, money, side, onNotDone }: {
           <li key={operation.id} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-4 py-3">
             <div className="min-w-0 flex-1">
               <p>
-                <span className="font-medium">{operation.reason === "renewal" ? "Hold renewed" : operation.reason === "renewed" ? "Previous hold released" : KIND[operation.kind]}</span>
+                <span className="font-medium">{title(operation)}</span>
                 {STATUS[operation.status] && <span className={operation.status === "failed" ? "text-danger" : "text-muted"}> · {STATUS[operation.status]}</span>}
               </p>
               <p className="mt-0.5 text-[13px] text-muted [overflow-wrap:anywhere]">

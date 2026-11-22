@@ -7,6 +7,7 @@ import { Button, Card, Dialog, EmptyState, Field, Input, Menu, PageHeader, Selec
 import { useActionKey, useCancelRequest, useCapture, useMarkNotDone, useRefund, useRelease, useRenew, useRequestPayments, useProjectPayments } from "./api";
 import { centsFromTyped } from "./amounts";
 import { History, PartsList } from "./PaymentsParts";
+import { SettlementPanel, StudioSettlementHistory } from "./Settlement";
 
 /** A hold ending within this many days gets a renew prompt on its row (decision 46). */
 const RENEW_WITHIN_DAYS = 5;
@@ -64,13 +65,15 @@ export function ProjectPaymentsPage() {
 
   const actions = (node: PaymentNode) => {
     const more: MenuItem[] = [];
-    if (node.held > 0 && node.state !== "in_progress") more.push({ label: "Release hold", onSelect: () => setActing({ kind: "release", node }), danger: true });
+    // A part whose amount a newer version changed is settled, not released or refunded by hand.
+    const settleFirst = node.state === "changed" && node.amount !== null;
+    if (node.held > 0 && node.state !== "in_progress" && !settleFirst) more.push({ label: "Release hold", onSelect: () => setActing({ kind: "release", node }), danger: true });
     if (node.state === "held" && node.canRenew && !endsSoon(node)) more.push({ label: "Renew hold", onSelect: () => renewIt(node) });
-    if (node.refundable > 0 && node.state !== "in_progress") more.push({ label: "Refund", onSelect: () => setActing({ kind: "refund", node }) });
+    if (node.refundable > 0 && node.state !== "in_progress" && !settleFirst) more.push({ label: "Refund", onSelect: () => setActing({ kind: "refund", node }) });
     return (
       <>
         {node.state === "ready" && <Button size="sm" disabled={request.isPending} onClick={() => ask([node])}>Request</Button>}
-        {node.state === "requested" && node.requestId && <Button size="sm" variant="ghost" disabled={cancel.isPending} onClick={() => cancel.mutate(node.requestId!, { onError: failed(node) })}>Withdraw request</Button>}
+        {node.state === "requested" && node.requestId && !node.requestFixed && <Button size="sm" variant="ghost" disabled={cancel.isPending} onClick={() => cancel.mutate(node.requestId!, { onError: failed(node) })}>Withdraw request</Button>}
         {node.state === "held" && <Button size="sm" variant="primary" onClick={() => setActing({ kind: "capture", node })}>Ordered: charge</Button>}
         {node.state === "held" && node.canRenew && endsSoon(node) && <Button size="sm" disabled={renew.isPending} onClick={() => renewIt(node)}>Renew hold</Button>}
         {node.state === "due" && node.canRenew && <Button size="sm" disabled={renew.isPending} onClick={() => renewIt(node)}>Hold again</Button>}
@@ -94,11 +97,13 @@ export function ProjectPaymentsPage() {
       ) : (
         <>
           <Summary data={data} money={money} />
+          {data.version.collectable && <SettlementPanel projectId={projectId} money={money} />}
           {!data.version.collectable && <Card className="mb-6 p-5"><p>Version {data.version.number} was signed before online payments existed. Send a new version to collect payments.</p></Card>}
           {rowError?.part === "page" && <p role="alert" className="mb-4 text-danger">{rowError.message}</p>}
           {data.nodes.length > 0 && <PartsList nodes={data.nodes} money={money} side="studio" actions={actions} holds={data.holds} />}
         </>
       )}
+      {data.version?.collectable && <StudioSettlementHistory projectId={projectId} money={money} />}
       {data.operations.length > 0 && (
         <section className="mt-8">
           <h2 className="mb-2 px-1 font-medium">History</h2>
@@ -134,7 +139,8 @@ function AmountDialog({ projectId, node, money, onClose, kind }: { projectId: st
   const capture = useCapture(projectId);
   const refund = useRefund(projectId);
   const action = useActionKey();
-  const most = kind === "capture" ? node.held : node.refundable;
+  // A hold a settlement limited is charged at most the new amount (M5 decision 57).
+  const most = kind === "capture" ? node.chargeable : node.refundable;
   const [amount, setAmount] = useState((most / 100).toFixed(2));
   const [reason, setReason] = useState<string>(kind === "capture" ? "full" : "cancelled");
   const cents = centsFromTyped(amount);
@@ -167,13 +173,13 @@ function AmountDialog({ projectId, node, money, onClose, kind }: { projectId: st
       }}>
         <p className="text-muted">
           {kind === "capture"
-            ? `${money(node.held)} is held for ${node.itemName}. Charge what you ordered it for; anything left on the hold is released to your client at the same time. This can't be undone, but you can refund afterwards.`
+            ? `${money(node.held)} is held for ${node.itemName}${node.chargeable < node.held ? `, and the latest signed version allows charging at most ${money(node.chargeable)}` : ""}. Charge what you ordered it for; anything left on the hold is released to your client at the same time. This can't be undone, but you can refund afterwards.`
             : `${money(node.refundable)} paid for ${node.itemName} (${node.label}) can still be refunded. The refund goes back to your client's payment method.`}
         </p>
         <Field label="Amount" error={amountError}>
           <Input type="text" inputMode="decimal" autoComplete="off" value={amount} autoFocus onChange={(event) => setAmount(event.target.value)} />
         </Field>
-        {less && <p className="text-[13px]">{money(most - cents)} goes back to your client, and can't be charged later.</p>}
+        {kind === "capture" && inRange && cents < node.held && <p className="text-[13px]">{money(node.held - cents)} goes back to your client, and can't be charged later.</p>}
         <Field label="Reason" error={reasonMissing ? "Choose why you're charging less than the hold." : undefined}>
           <Select value={reason} onChange={(event) => setReason(event.target.value)}>
             {(kind === "capture" ? CAPTURE_REASONS : REFUND_REASONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

@@ -4,6 +4,7 @@ import { FileCheck2 } from "lucide-react";
 import { SIGN_STATEMENT, type SnapshotItem, type Version } from "@setti/contracts";
 import { formatMoney, relativeTime } from "../../shared/format";
 import { Button, Card, Checkbox, EmptyState, Field, Input, PageHeader, Textarea } from "../../shared/ui";
+import { useClientPayments } from "../payments/api";
 import { useClientVersion, useClientVersions, useDecide, usePortalProjects, useSign } from "./api";
 import { approvedTotal, DecisionBadge, Receipt, VersionItems } from "./VersionItems";
 
@@ -28,6 +29,7 @@ export function PortalProjectPage() {
   return (
     <>
       <PageHeader title={project.name} subtitle={project.studioName} />
+      {signed.length > 0 && <PaymentsLine projectId={projectId} />}
       {pending ? <Review projectId={projectId} number={pending.number} /> : (
         <Card className="mb-8">
           <EmptyState icon={<FileCheck2 size={28} />} title="Nothing to review right now" text={`When ${project.studioName} sends items for approval, they show up here.`} />
@@ -51,6 +53,25 @@ export function PortalProjectPage() {
         </>
       )}
     </>
+  );
+}
+
+/** Once something is signed: what's waiting to be paid, and the way to the payments page. */
+function PaymentsLine({ projectId }: { projectId: string }) {
+  const payments = useClientPayments(projectId).data;
+  if (!payments) return null;
+  const todo = [
+    payments.toHold.length > 0 && `${payments.toHold.length} ${payments.toHold.length === 1 ? "product" : "products"} to ${payments.holds ? "hold" : "pay"}`,
+    payments.requested.length > 0 && `${payments.requested.length} ${payments.requested.length === 1 ? "payment" : "payments"} requested`,
+    payments.open.some((open) => open.status === "needs_buyer") && "an approval to finish",
+  ].filter(Boolean);
+  return (
+    <Card className="mb-6 flex flex-wrap items-center justify-between gap-3 p-4">
+      <p>{todo.length ? <><span className="font-medium">Payments:</span> {todo.join(", ")}</> : <span className="text-muted">Payments are up to date.</span>}</p>
+      <Link to={`/portal/projects/${projectId}/payments`} className={todo.length ? "inline-flex h-9 items-center rounded-ui bg-action px-4 font-medium text-on-action hover:bg-action-hover" : "underline"}>
+        {todo.length ? "Open payments" : "See payments"}
+      </Link>
+    </Card>
   );
 }
 

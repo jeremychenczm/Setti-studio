@@ -70,7 +70,7 @@ function Items({ project, list, summary, areas, view, onView }: {
   const shown = list.filter((item) => (type === "all" || item.type === type) && (query === "" || `${item.name} ${item.description} ${Object.values(item.details).join(" ")}`.toLowerCase().includes(query)));
   const groups = groupItems(shown, areas, grouping, { showEmptyRooms: filtered });
   const money = (cents: number) => formatMoney(cents, project.currency);
-  const context = { projectId: project.id, currency: project.currency, defaultMarkupBps: project.defaultMarkupBps, areas };
+  const context = { projectId: project.id, currency: project.currency, defaultMarkupBps: project.defaultMarkupBps, taxRateBps: project.taxRateBps, areas };
 
   const addItem = (
     <Button variant="primary" onClick={() => setAdding(true)}>
@@ -86,6 +86,7 @@ function Items({ project, list, summary, areas, view, onView }: {
       <p className="-mt-3 mb-5 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted">
         <span><span className="text-ink">{summary.count}</span> {summary.count === 1 ? "item" : "items"}</span>
         <span>Client total <span className="font-medium text-ink">{money(summary.clientTotal)}</span></span>
+        {summary.tax > 0 && <span>Tax <span className="text-ink">{money(summary.tax)}</span> · With tax <span className="text-ink">{money(summary.total)}</span></span>}
         <span>Cost <span className="text-ink">{money(summary.costTotal)}</span></span>
         <span>Profit <span className="text-ink">{money(summary.profit)}</span></span>
         {summary.unpriced > 0 && <span className="text-warning">{summary.unpriced} unpriced</span>}

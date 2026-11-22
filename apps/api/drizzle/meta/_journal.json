@@ -92,6 +92,20 @@
       "when": 1795277175116,
       "tag": "0012_library_extractions",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1795298187037,
+      "tag": "0013_tax_and_payment_terms",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795299683941,
+      "tag": "0014_payments",
+      "breakpoints": true
     }
   ]
 }

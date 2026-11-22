@@ -26,6 +26,11 @@ function moduleRules(name, index, { schemaFile }) {
   return restrict([NO_WEB, ...right, ...left]);
 }
 
+// The payments module's own rules repeat what moduleRules gives every module (a later config replaces a rule).
+const PAYMENTS_INDEX = MODULES.indexOf("payments");
+const PAYMENTS_RIGHT = { group: MODULES.slice(PAYMENTS_INDEX + 1).flatMap((other) => [`../**/${other}`, `../**/${other}/**`]), message: "payments cannot depend on modules to its right." };
+const PAYMENTS_LEFT = MODULES.slice(0, PAYMENTS_INDEX).map((other) => ({ group: [`../**/${other}/**`, `!../**/${other}/index.js`], message: `Import ${other} through ../${other}/index.js.` }));
+
 export default tseslint.config(
   { ignores: ["**/dist/**", "**/node_modules/**", "apps/api/drizzle/**"] },
   ...tseslint.configs.recommended,
@@ -58,4 +63,15 @@ export default tseslint.config(
     { files: [`apps/api/src/modules/${name}/**/*.ts`], rules: moduleRules(name, index, { schemaFile: false }) },
     { files: [`apps/api/src/modules/${name}/schema.ts`], rules: moduleRules(name, index, { schemaFile: true }) },
   ]),
+  // Payment providers sit behind one door (DESIGN 6.9, decision 54): payment rules reach an adapter only
+  // through providers/index.js, and an adapter knows the neutral interface, never the rules.
+  {
+    files: ["apps/api/src/modules/payments/*.ts"],
+    ignores: ["apps/api/src/modules/payments/schema.ts"],
+    rules: restrict([NO_WEB, PAYMENTS_RIGHT, ...PAYMENTS_LEFT, { group: ["./providers/*/**", "./providers/*/*", "!./providers/index.js"], message: "Use a payment provider only through ./providers/index.js, never an adapter directly." }]),
+  },
+  {
+    files: ["apps/api/src/modules/payments/providers/*/**/*.ts"],
+    rules: restrict([NO_WEB, { group: ["../../**", "../index.js", "!../../../../shared/**"], message: "A payment adapter depends only on providers/provider.ts (and shared/), never on Setti's payment rules or other modules." }]),
+  },
 );

@@ -5,6 +5,7 @@ import type { Project } from "@setti/contracts";
 import { ApiRequestError } from "../../shared/api/client";
 import { formatMoney, formatPercent, relativeTime } from "../../shared/format";
 import { useItems } from "../items/api";
+import { useProjectPayments } from "../payments/api";
 import { Button, Dialog, PageHeader } from "../../shared/ui";
 import { useProject, useReloadProject, useSetArchived, useUpdateProject } from "./api";
 import { DateRangeChip } from "./DateRangeChip";
@@ -59,10 +60,11 @@ function Overview({ project }: { project: Project }) {
 
       <section className="mt-6">
         <h2 className="text-[13px] font-medium text-muted">Pricing</h2>
-        <p className="mt-1">{project.currency} · Default markup {formatPercent(project.defaultMarkupBps)}</p>
+        <p className="mt-1">{project.currency} · Default markup {formatPercent(project.defaultMarkupBps)} · Sales tax {formatPercent(project.taxRateBps)}</p>
       </section>
 
       <ItemsSummary project={project} />
+      <PaymentsSummary project={project} />
 
       {editing && <EditDetailsDialog project={project} onClose={() => setEditing(false)} />}
     </>
@@ -125,6 +127,23 @@ function SaveError({ error, projectId, onReloaded }: { error: Error; projectId: 
   );
 }
 
+/** Once something is signed: what's been collected and what's held, and the way to the payments page. */
+function PaymentsSummary({ project }: { project: Project }) {
+  const payments = useProjectPayments(project.id).data;
+  if (!payments?.version) return null;
+  const money = (cents: number) => formatMoney(cents, payments.currency);
+  return (
+    <section className="mt-6">
+      <h2 className="text-[13px] font-medium text-muted">Payments</h2>
+      <p className="mt-1">
+        {`Collected ${money(payments.summary.charged)}${payments.summary.refunded > 0 ? ` · Refunded ${money(payments.summary.refunded)}` : ""} · Held ${money(payments.summary.held)}`}
+        {" · "}
+        <Link to={`/projects/${project.id}/payments`} className="underline">Open payments</Link>
+      </p>
+    </section>
+  );
+}
+
 /** The one number most people open a project for, and the way to the list behind it. */
 function ItemsSummary({ project }: { project: Project }) {
   const summary = useItems(project.id, false).data?.summary;
@@ -133,7 +152,7 @@ function ItemsSummary({ project }: { project: Project }) {
     <section className="mt-6">
       <h2 className="text-[13px] font-medium text-muted">Items</h2>
       <p className="mt-1">
-        {summary.count === 0 ? "No items yet" : `${summary.count} ${summary.count === 1 ? "item" : "items"} · Client total ${formatMoney(summary.clientTotal, project.currency)}`}
+        {summary.count === 0 ? "No items yet" : `${summary.count} ${summary.count === 1 ? "item" : "items"} · Total ${formatMoney(summary.total, project.currency)}${summary.tax > 0 ? ` including ${formatMoney(summary.tax, project.currency)} tax` : ""}`}
         {" · "}
         <Link to={`/projects/${project.id}/items`} className="underline">{summary.count === 0 ? "Add the first item" : "Open items"}</Link>
       </p>

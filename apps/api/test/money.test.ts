@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allocate, lineAmount, markupOf, priceFromMarkup, toMilli } from "@setti/contracts";
+import { allocate, lineAmount, markupOf, priceFromMarkup, taxOn, toMilli } from "@setti/contracts";
 
 describe("money", () => {
   it("rounds each line half up to the cent", () => {
@@ -13,6 +13,15 @@ describe("money", () => {
   it("keeps every cent on lines too large for floating point", () => {
     // 9,000,000,001 × 100,000,001 = 900,000,009,100,000,001 (past 2^53) / 1000 → 900,000,009,100,000
     expect(lineAmount(9_000_000_001, 100_000_001)).toBe(900_000_009_100_000);
+  });
+
+  it("taxes a line half away from zero to the cent (decision 40)", () => {
+    expect(taxOn(10000, 825)).toBe(825);
+    expect(taxOn(1000, 825)).toBe(83); // 82.5 → 83
+    expect(taxOn(1999, 1000)).toBe(200); // 199.9 → 200
+    expect(taxOn(-1000, 825)).toBe(-83); // a credit's tax rounds like the charge it reverses
+    expect(taxOn(12345, 0)).toBe(0);
+    expect(taxOn(900_000_009_100_000, 1)).toBe(90_000_000_910); // past 2^53 before dividing
   });
 
   it("turns a cost and a markup into a price and back", () => {

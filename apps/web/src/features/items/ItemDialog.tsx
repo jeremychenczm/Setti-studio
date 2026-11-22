@@ -12,8 +12,9 @@ import { hasCost, TYPE_ORDER, TYPES } from "../../shared/itemTypes";
 import { Button, Dialog, Dot, Field, Input, Textarea } from "../../shared/ui";
 import { filesFrom, useExtractProduct } from "../library/api";
 import { useCreateItem, useUpdateItem } from "./api";
-import { changesFrom, createBody, DETAIL_FIELDS, draftFrom, newDraft, percent, type Draft } from "./draft";
+import { changesFrom, createBody, DETAIL_FIELDS, draftFrom, newDraft, percent, termsProblem, type Draft } from "./draft";
 import { FromLibraryDialog } from "./LibraryDialogs";
+import { PaymentFields } from "./PaymentFields";
 import { PricingFields } from "./PricingFields";
 import { RoomsField } from "./RoomsField";
 
@@ -21,6 +22,7 @@ interface Context {
   projectId: string;
   currency: string;
   defaultMarkupBps: number;
+  taxRateBps: number;
   areas: Area[];
   onClose: () => void;
 }
@@ -95,24 +97,28 @@ export function EditItemDialog({ item, note, ...context }: Context & { item: Ite
 /**
  * The item form. A new item's pictures wait in the form and go up once it is saved (see useSaveWithPictures).
  */
-function ItemForm({ projectId, currency, areas, onClose, start, startFiles, opened: openedAt, note }: Context & { start: Draft; startFiles?: File[]; opened?: Item; note?: string }) {
+function ItemForm({ projectId, currency, taxRateBps, areas, onClose, start, startFiles, opened: openedAt, note }: Context & { start: Draft; startFiles?: File[]; opened?: Item; note?: string }) {
   const pictures = useSaveWithPictures({ start: openedAt, startFiles, uploadPath: (id) => `/items/${id}/images`, refresh: ["items", projectId], noun: "item", fromPage: openedAt === undefined && note !== undefined });
   const { opened, files, saving } = pictures;
   const [draft, setDraft] = useState(start);
-  const [fieldErrors, setFieldErrors] = useState<{ name?: string; url?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; url?: string; terms?: string }>({});
   const create = useCreateItem(projectId);
   const update = useUpdateItem(projectId, opened?.id ?? "");
   const error = create.error ?? update.error;
-  const change = (patch: Partial<Draft>) => setDraft((current) => ({ ...current, ...patch }));
+  const change = (patch: Partial<Draft>) => {
+    if (patch.terms) setFieldErrors((current) => ({ ...current, terms: undefined }));
+    setDraft((current) => ({ ...current, ...patch }));
+  };
   const close = () => pictures.requestClose(onClose);
 
   const save = () => {
     const problems = {
       name: draft.name.trim() === "" ? "Give the item a name." : undefined,
       url: draft.details.url !== undefined && !productFields.url.safeParse(draft.details.url.trim()).success ? "Enter the product page's full web address, starting with https://." : undefined,
+      terms: draft.type === "product" ? undefined : termsProblem(draft) ?? undefined,
     };
     setFieldErrors(problems);
-    if (problems.name || problems.url) return;
+    if (problems.name || problems.url || problems.terms) return;
     void pictures.save({
       create: () => create.mutateAsync(createBody(draft)),
       update: async (current) => {
@@ -160,6 +166,7 @@ function ItemForm({ projectId, currency, areas, onClose, start, startFiles, open
 
         <Section><RoomsField draft={draft} onChange={change} areas={areas} projectId={projectId} /></Section>
         <Section><PricingFields draft={draft} onChange={change} currency={currency} /></Section>
+        <Section><PaymentFields draft={draft} onChange={change} currency={currency} taxRateBps={taxRateBps} error={fieldErrors.terms} /></Section>
 
         {DETAIL_FIELDS[draft.type].length > 0 && (
           <Section>

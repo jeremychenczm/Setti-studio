@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { Item, Version, VersionSummary } from "@setti/contracts";
+import { and, eq } from "drizzle-orm";
 import { buildApp } from "../../app.js";
+import { db } from "../../shared/db/client.js";
 import { ORIGIN, signUpWithStudio } from "../../../test/helpers.js";
+import { portalVersions } from "./schema.js";
 import { canonicalJson, sha256 } from "./versions.js";
 
 let app: FastifyInstance;
@@ -31,7 +34,7 @@ function upload(as: Studio, itemId: string, data: Buffer) {
 }
 
 async function projectWithItems(as: Studio) {
-  const project = await ok<{ id: string }>(await call(as, "POST", "/api/projects", { name: "Harbor Loft", currency: "AUD" }), 201);
+  const project = await ok<{ id: string }>(await call(as, "POST", "/api/projects", { name: "Harbor Loft", currency: "AUD", taxRateBps: 1000 }), 201);
   const room = await ok<{ id: string }>(await call(as, "POST", `/api/projects/${project.id}/areas`, { name: "Living" }), 201);
   const sofa = await ok<Item>(await call(as, "POST", `/api/projects/${project.id}/items`, {
     type: "product", name: "Sofa", unitCost: 77777, unitPrice: 120000, placements: [{ areaId: room.id, quantity: 1 }],
@@ -57,9 +60,40 @@ describe("versions", () => {
 
     const text = JSON.stringify(version.snapshot);
     for (const secret of ["77777", "400000", "SKU-SECRET-1", "secret-supplier", "Secret Builders", "markup", "profit", "unitCost"]) expect(text).not.toContain(secret);
-    expect(version.snapshot).toMatchObject({ format: 1, projectName: "Harbor Loft", currency: "AUD", number: 1, total: 120000 + 520000 + 300000 });
-    expect(version.snapshot.items[0]).toMatchObject({ name: "Sofa", details: { brand: "Hay", dimensions: "220 cm" }, rooms: [{ name: "Living", quantity: 1, amount: 120000 }] });
+    // 10% tax on the sofa and the joinery, none on the fee; the work package's 30/40/30 schedule of 572000.
+    expect(version.snapshot).toMatchObject({ format: 2, projectName: "Harbor Loft", currency: "AUD", number: 1, subtotal: 940000, tax: 64000, total: 1004000 });
+    expect(sent.total).toBe(1004000);
+    expect(version.snapshot.items[0]).toMatchObject({
+      name: "Sofa", details: { brand: "Hay", dimensions: "220 cm" }, rooms: [{ name: "Living", quantity: 1, amount: 120000 }],
+      tax: 12000, total: 132000, payment: { method: "hold", nodes: [{ key: "full", label: "Full payment", percentBps: 10000, amount: 132000 }] },
+    });
+    expect(version.snapshot.items[1]!.payment!.nodes.map((node) => node.amount)).toEqual([171600, 228800, 171600]);
+    expect(version.snapshot.items[2]).toMatchObject({ tax: 0, total: 300000, payment: { method: "request" } });
     expect(sha256(canonicalJson(version.snapshot))).toBe(version.snapshotHash);
+  });
+
+  it("still reads a version sent before payments (format 1): untaxed, with no schedule to collect", async () => {
+    const studio = await signUpWithStudio(app);
+    const { project } = await projectWithItems(studio);
+    const sent = await send(studio, project.id);
+    const { snapshot } = await read(studio, project.id, sent.number);
+    // Store it the way M3 did: no subtotal or tax in the header, no tax or schedule on the items.
+    const header: Record<string, unknown> = { ...snapshot, format: 1, total: snapshot.subtotal };
+    delete header.subtotal;
+    delete header.tax;
+    header.items = snapshot.items.map((item) => {
+      const old: Record<string, unknown> = { ...item };
+      for (const key of ["tax", "total", "payment"]) delete old[key];
+      return old;
+    });
+    const text = canonicalJson(header);
+    await db.update(portalVersions).set({ snapshot: text, snapshotHash: sha256(text), total: snapshot.subtotal })
+      .where(and(eq(portalVersions.projectId, project.id), eq(portalVersions.number, sent.number)));
+
+    const old = await read(studio, project.id, sent.number);
+    expect(old.snapshot).toMatchObject({ format: 1, subtotal: 940000, tax: 0, total: 940000 });
+    expect(old.snapshot.items.map((item) => [item.tax, item.total === item.lineTotal, item.payment])).toEqual([[0, true, null], [0, true, null], [0, true, null]]);
+    expect(old.snapshotHash).toBe(sha256(text));
   });
 
   it("won't send nothing, or items without a price", async () => {

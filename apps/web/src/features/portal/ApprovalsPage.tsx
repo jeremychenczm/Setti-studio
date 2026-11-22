@@ -80,7 +80,7 @@ function SendDialog({ projectId, currency, hasPending, onClose }: { projectId: s
           {summary.count === 0 ? <p>There are no items to send yet.</p> : summary.unpriced > 0 ? (
             <p className="text-danger">{summary.unpriced} {summary.unpriced === 1 ? "item has" : "items have"} no price yet. Give every item a price before sending.</p>
           ) : (
-            <p>Your client will review <span className="font-medium">{summary.count} items</span> totalling <span className="font-medium">{formatMoney(summary.clientTotal, currency)}</span>. They see client prices only, never cost or markup.</p>
+            <p>Your client will review <span className="font-medium">{summary.count} items</span> totalling <span className="font-medium">{formatMoney(summary.total, currency)}</span>{summary.tax > 0 && <> including {formatMoney(summary.tax, currency)} tax</>}. They see client prices only, never cost or markup.</p>
           )}
           {hasPending && <p className="text-muted">The version still waiting for your client will be withdrawn and replaced by this one.</p>}
           {nobodyJoined && <p className="text-muted">No client has joined this project yet. Invite them on the Client page so they can see it.</p>}

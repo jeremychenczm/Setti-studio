@@ -29,6 +29,10 @@ export const lineAmount = (unitCents: number, quantityMilli: number) =>
 export const priceFromMarkup = (costCents: number, markupBps: number) =>
   Number(divideRounded(BigInt(costCents) * BigInt(10000 + markupBps), 10000n));
 
+/** Tax on one line: the line total × the rate in basis points (825 = 8.25%), rounded half away from zero to the cent. */
+export const taxOn = (lineCents: number, rateBps: number) =>
+  Number(divideRounded(BigInt(lineCents) * BigInt(rateBps), 10000n));
+
 /** The markup a unit cost and a client unit price imply, in basis points; null without a positive cost or a price. */
 export const markupOf = (costCents: number | null, priceCents: number | null) =>
   costCents && priceCents !== null ? Math.round(((priceCents - costCents) * 10000) / costCents) : null;

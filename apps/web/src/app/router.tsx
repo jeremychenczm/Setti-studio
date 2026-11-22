@@ -11,6 +11,8 @@ import { ClientPage } from "../features/portal/ClientPage";
 import { InvitePage } from "../features/portal/InvitePage";
 import { PortalHome, PortalLayout } from "../features/portal/PortalHome";
 import { PortalProjectPage, PortalVersionPage } from "../features/portal/PortalProject";
+import { ClientPaymentsPage } from "../features/payments/ClientPaymentsPage";
+import { ProjectPaymentsPage } from "../features/payments/ProjectPaymentsPage";
 import { ProjectOverview } from "../features/projects/ProjectOverview";
 import { AccountSettings, StudioSettings } from "../features/settings/SettingsPages";
 import { NotFound } from "./NotFound";
@@ -24,14 +26,14 @@ export const router = createBrowserRouter([
   { path: "/sign-in", Component: SignIn },
   { path: "/sign-up", Component: SignUp },
   { path: "/invite/:token", Component: InvitePage },
-  { path: "/portal", Component: PortalLayout, children: [{ index: true, Component: PortalHome }, { path: "projects/:projectId", Component: PortalProjectPage }, { path: "projects/:projectId/versions/:number", Component: PortalVersionPage }] },
+  { path: "/portal", Component: PortalLayout, children: [{ index: true, Component: PortalHome }, { path: "projects/:projectId", Component: PortalProjectPage }, { path: "projects/:projectId/versions/:number", Component: PortalVersionPage }, { path: "projects/:projectId/payments", Component: ClientPaymentsPage }] },
   { element: <RequireStudio studio={false} />, children: [{ path: "/create-studio", Component: CreateStudio }] },
   {
     element: <RequireStudio />,
     children: [
       { path: "/", element: <Navigate to="/projects" replace /> },
       { element: <StudioLayout />, children: [{ path: "/projects", Component: ProjectList }, { path: "/library", Component: LibraryPage }] },
-      { path: "/projects/:projectId", element: <ProjectLayout />, children: [{ index: true, Component: ProjectOverview }, { path: "items", Component: ItemsPage }, { path: "client", Component: ClientPage }, { path: "approvals", Component: ApprovalsPage }, { path: "approvals/:number", Component: ApprovalVersionPage }] },
+      { path: "/projects/:projectId", element: <ProjectLayout />, children: [{ index: true, Component: ProjectOverview }, { path: "items", Component: ItemsPage }, { path: "client", Component: ClientPage }, { path: "approvals", Component: ApprovalsPage }, { path: "payments", Component: ProjectPaymentsPage }, { path: "approvals/:number", Component: ApprovalVersionPage }] },
       {
         path: "/settings",
         element: <SettingsLayout />,

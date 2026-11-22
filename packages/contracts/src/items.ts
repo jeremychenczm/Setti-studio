@@ -53,6 +53,50 @@ export const Spec = z.object({ label: text(60).min(1), value: text(200) });
 export type Spec = z.infer<typeof Spec>;
 export const Specs = z.array(Spec).max(50);
 
+// ── Payment schedule (decision 41) ───────────────────────────────────────────
+
+/**
+ * How an item's money is taken. A product is held when the client approves it and charged when it's
+ * ordered; everything else is collected when the studio requests each part of its schedule.
+ */
+export const PaymentMethod = z.enum(["hold", "request"]);
+export type PaymentMethod = z.infer<typeof PaymentMethod>;
+export const paymentMethodOf = (type: ItemType): PaymentMethod => (type === "product" ? "hold" : "request");
+
+/** A part of an item's schedule. The key stays with the part when it's renamed, so payments can follow it across versions. */
+export const PaymentNodeKey = z.string().regex(/^[a-z0-9-]{1,24}$/);
+export const PaymentNodeInput = z.object({
+  /** Left out for a new part; the API gives it one. */
+  key: PaymentNodeKey.optional(),
+  label: text(60).min(1, "Name every part of the payment schedule."),
+  /** Basis points of the item's total including tax: 3000 is 30%. */
+  percentBps: z.number().int().min(1, "Give every part of the payment schedule a percentage above 0.").max(10000),
+});
+export type PaymentNodeInput = z.infer<typeof PaymentNodeInput>;
+
+export const MAX_PAYMENT_NODES = 6;
+export const PaymentTerms = z.array(PaymentNodeInput).min(1).max(MAX_PAYMENT_NODES)
+  .refine((nodes) => nodes.reduce((sum, node) => sum + node.percentBps, 0) === 10000, "The payment schedule must add up to 100%.")
+  .refine((nodes) => {
+    const keys = nodes.flatMap((node) => (node.key ? [node.key] : []));
+    return new Set(keys).size === keys.length;
+  }, "Each part of the schedule needs its own key.");
+
+/** The schedule an item has until the studio changes it (a product's can't change). */
+export const DEFAULT_PAYMENT_TERMS: Record<ItemType, Array<Required<PaymentNodeInput>>> = {
+  product: [{ key: "full", label: "Full payment", percentBps: 10000 }],
+  work: [
+    { key: "deposit", label: "Deposit", percentBps: 3000 },
+    { key: "progress", label: "Progress", percentBps: 4000 },
+    { key: "completion", label: "Completion", percentBps: 3000 },
+  ],
+  service: [{ key: "full", label: "Full payment", percentBps: 10000 }],
+  allowance: [{ key: "full", label: "Full payment", percentBps: 10000 }],
+};
+
+/** Products and work packages are taxed unless the studio says otherwise; fees and allowances aren't (decision 40). */
+export const taxableByDefault = (type: ItemType) => type === "product" || type === "work";
+
 /** One room's share of an item. `areaId` null means "no room". */
 export const PlacementInput = z.object({ areaId: z.uuid().nullable(), quantity: Quantity });
 export type PlacementInput = z.infer<typeof PlacementInput>;
@@ -65,17 +109,23 @@ const common = {
   unit: Unit.default("ea"),
   placements: Placements.default([{ areaId: null, quantity: 1 }]),
   specs: Specs.default([]),
+  /** Left out: taxed by type (taxableByDefault). */
+  taxable: z.boolean().optional(),
 };
+/** Left out or null: the type's default schedule. */
+const terms = { paymentTerms: PaymentTerms.nullable().optional() };
+/** A product's schedule is fixed; say so rather than "unrecognized key". */
+const fixedTerms = { paymentTerms: z.null({ error: "A product is paid in full with a hold, so it has no payment schedule to set." }).optional() };
 
 /**
  * POST /api/projects/:projectId/items. Products and work packages have a unit cost; leave the price
  * out and the project's default markup sets it. Service fees and allowances have a client price only.
  */
 export const CreateItem = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("product"), ...common, unitCost: Cents.nullable().default(null), unitPrice: Cents.nullable().optional(), details: ProductDetails.default({ brand: "", sku: "", url: "", dimensions: "", finish: "" }) }),
-  z.strictObject({ type: z.literal("work"), ...common, unitCost: Cents.nullable().default(null), unitPrice: Cents.nullable().optional(), details: WorkDetails.default({ trade: "", contractor: "" }) }),
-  z.strictObject({ type: z.literal("service"), ...common, unitPrice: Cents.nullable().default(null), details: NoDetails.default({}) }),
-  z.strictObject({ type: z.literal("allowance"), ...common, unitPrice: Cents.nullable().default(null), details: NoDetails.default({}) }),
+  z.strictObject({ type: z.literal("product"), ...common, ...fixedTerms, unitCost: Cents.nullable().default(null), unitPrice: Cents.nullable().optional(), details: ProductDetails.default({ brand: "", sku: "", url: "", dimensions: "", finish: "" }) }),
+  z.strictObject({ type: z.literal("work"), ...common, ...terms, unitCost: Cents.nullable().default(null), unitPrice: Cents.nullable().optional(), details: WorkDetails.default({ trade: "", contractor: "" }) }),
+  z.strictObject({ type: z.literal("service"), ...common, ...terms, unitPrice: Cents.nullable().default(null), details: NoDetails.default({}) }),
+  z.strictObject({ type: z.literal("allowance"), ...common, ...terms, unitPrice: Cents.nullable().default(null), details: NoDetails.default({}) }),
 ]);
 export type CreateItem = z.input<typeof CreateItem>;
 
@@ -93,6 +143,9 @@ export const UpdateItem = z.strictObject({
   placements: Placements,
   specs: Specs,
   details: z.record(z.string(), z.unknown()),
+  taxable: z.boolean(),
+  /** Null goes back to the type's default. Not for products (400). */
+  paymentTerms: PaymentTerms.nullable(),
   version: RecordVersion,
 }).partial().required({ version: true });
 export type UpdateItem = z.input<typeof UpdateItem>;
@@ -145,6 +198,16 @@ const itemBase = {
   costTotal: z.number().int().nullable(),
   /** Line total − cost total for goods with both; the whole line for a service fee; null otherwise. */
   profit: z.number().int().nullable(),
+  taxable: z.boolean(),
+  /** Tax on the line at the project's rate; 0 when not taxable; null without a price. */
+  tax: z.number().int().nullable(),
+  /** Line total + tax: what the client pays for the item; null without a price. */
+  total: z.number().int().nullable(),
+  /** How the item is paid and its schedule, each part's share of `total` (null without a price). */
+  payment: z.object({
+    method: PaymentMethod,
+    nodes: z.array(z.object({ key: PaymentNodeKey, label: z.string(), percentBps: z.number().int(), amount: z.number().int().nullable() })),
+  }),
   specs: z.array(Spec),
   /** Cover first. */
   images: z.array(ItemImage),
@@ -172,6 +235,9 @@ export const ItemSummary = z.object({
   clientTotal: z.number().int(),
   costTotal: z.number().int(),
   profit: z.number().int(),
+  tax: z.number().int(),
+  /** Client total + tax. */
+  total: z.number().int(),
 });
 export type ItemSummary = z.infer<typeof ItemSummary>;
 

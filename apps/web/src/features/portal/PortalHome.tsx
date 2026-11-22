@@ -1,4 +1,4 @@
-import { Link, Navigate, Outlet, useNavigate } from "react-router";
+import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { FolderOpen } from "lucide-react";
 import { ApiRequestError } from "../../shared/api/client";
@@ -11,8 +11,10 @@ export function PortalLayout() {
   const me = useQuery({ ...meQuery, retry: false });
   const signOut = useSignOut();
   const navigate = useNavigate();
+  const location = useLocation();
   if (me.isPending) return null;
-  if (me.error) return me.error instanceof ApiRequestError && me.error.status === 401 ? <Navigate to="/sign-in" replace /> : <p className="p-8 text-danger">{me.error.message}</p>;
+  const back = `/sign-in?next=${encodeURIComponent(location.pathname + location.search)}`;
+  if (me.error) return me.error instanceof ApiRequestError && me.error.status === 401 ? <Navigate to={back} replace /> : <p className="p-8 text-danger">{me.error.message}</p>;
   return (
     <div className="min-h-screen">
       <header className="flex h-14 items-center justify-between border-b border-line bg-rail px-4 md:px-8">

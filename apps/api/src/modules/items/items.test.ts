@@ -122,6 +122,9 @@ describe("items", () => {
       clientTotal: 30000 + 12503 + 250000 + 300000 + 12999 + 4500,
       costTotal: 21000 + 8333 + 9999,
       profit: (30000 - 21000) + (12503 - 8333) + 250000 + (12999 - 9999),
+      // The project has no tax rate, so the total is the client total.
+      tax: 0,
+      total: 30000 + 12503 + 250000 + 300000 + 12999 + 4500,
     });
 
     // A tie: 1.5 + 0.5 of $10.01 is $20.02 → 1501.5 / 500.5; the leftover cent goes to the room listed first
@@ -130,6 +133,54 @@ describe("items", () => {
     expect(uneven.placements.map((placement) => [placement.areaName, placement.amount])).toEqual([["Living", 1502], ["Dining", 500]]);
     const reread = await ok<Item>(await call(studio, "GET", `/api/items/${uneven.id}`));
     expect(reread.placements).toEqual(uneven.placements);
+  });
+
+  it("adds the project's tax to taxable items and splits each total over its payment schedule (decisions 40, 41)", async () => {
+    const studio = await signUpWithStudio(app);
+    const project = await newProject(studio, { taxRateBps: 825 });
+    const sofa = await newItem(studio, project.id, { type: "product", name: "Sofa", unitPrice: 100001 });
+    const joinery = await newItem(studio, project.id, { type: "work", name: "Joinery", unitPrice: 100000 });
+    const fee = await newItem(studio, project.id, { type: "service", name: "Design fee", unitPrice: 50000 });
+    const budget = await newItem(studio, project.id, { type: "allowance", name: "Lighting budget", unitPrice: 30000, taxable: true });
+
+    // 100001 × 8.25% = 8250.08 → 8250; fees aren't taxed unless asked; an allowance can be.
+    expect([sofa, joinery, fee, budget].map((item) => [item.taxable, item.tax, item.total])).toEqual([[true, 8250, 108251], [true, 8250, 108250], [false, 0, 50000], [true, 2475, 32475]]);
+    expect(sofa.payment).toEqual({ method: "hold", nodes: [{ key: "full", label: "Full payment", percentBps: 10000, amount: 108251 }] });
+    // 30/40/30 of 108250 = 32475 / 43300 / 32475.
+    expect(joinery.payment.nodes.map((node) => [node.key, node.amount])).toEqual([["deposit", 32475], ["progress", 43300], ["completion", 32475]]);
+    // 33.33 / 33.33 / 33.34% of 108250 = 36079.725 / 36079.725 / 36090.55: the floors leave 2 cents, which go to the largest remainders.
+    const uneven = [{ label: "One", percentBps: 3333 }, { label: "Two", percentBps: 3333 }, { label: "Three", percentBps: 3334 }];
+    const unevenJoinery = await ok<Item>(await call(studio, "PATCH", `/api/items/${joinery.id}`, { paymentTerms: uneven, version: joinery.version }));
+    expect(unevenJoinery.payment.nodes.map((node) => node.amount)).toEqual([36080, 36080, 36090]);
+    joinery.version = unevenJoinery.version;
+    expect(fee.payment.method).toBe("request");
+
+    // Three equal parts of 100.00 + tax: the leftover cents land so the parts add up exactly.
+    const thirds = [{ label: "One", percentBps: 3334 }, { label: "Two", percentBps: 3333 }, { label: "Three", percentBps: 3333 }];
+    const split = await ok<Item>(await call(studio, "PATCH", `/api/items/${fee.id}`, { paymentTerms: thirds, version: fee.version }));
+    expect(split.payment.nodes.reduce((sum, node) => sum + node.amount!, 0)).toBe(50000);
+    expect(split.payment.nodes.every((node) => /^[a-z0-9-]{1,24}$/.test(node.key))).toBe(true);
+
+    // A renamed part keeps its key, so payments can follow it; null goes back to the default.
+    const renamed = split.payment.nodes.map((node, index) => ({ key: node.key, label: index === 0 ? "Kick-off" : node.label, percentBps: node.percentBps }));
+    const after = await ok<Item>(await call(studio, "PATCH", `/api/items/${fee.id}`, { paymentTerms: renamed, version: split.version }));
+    expect(after.payment.nodes[0]).toMatchObject({ key: split.payment.nodes[0]!.key, label: "Kick-off" });
+    const reset = await ok<Item>(await call(studio, "PATCH", `/api/items/${fee.id}`, { paymentTerms: null, version: after.version }));
+    expect(reset.payment.nodes.map((node) => node.key)).toEqual(["full"]);
+
+    // Schedules must add up to 100%, keep their keys apart, and a product's can't change.
+    const bad = (body: object, url = `/api/items/${fee.id}`) => call(studio, "PATCH", url, { ...body, version: reset.version });
+    expect((await bad({ paymentTerms: [{ label: "Half", percentBps: 5000 }] })).statusCode).toBe(400);
+    expect((await bad({ paymentTerms: [{ key: "a", label: "A", percentBps: 5000 }, { key: "a", label: "B", percentBps: 5000 }] })).statusCode).toBe(400);
+    expect((await call(studio, "PATCH", `/api/items/${sofa.id}`, { paymentTerms: thirds, version: sofa.version })).statusCode).toBe(400);
+    expect((await call(studio, "POST", `/api/projects/${project.id}/items`, { type: "product", name: "Lamp", paymentTerms: thirds })).statusCode).toBe(400);
+
+    // Untaxing an item and changing the rate show in the totals.
+    await ok<Item>(await call(studio, "PATCH", `/api/items/${joinery.id}`, { taxable: false, version: joinery.version }));
+    await ok(await call(studio, "PATCH", `/api/projects/${project.id}`, { taxRateBps: 1000, version: project.version }));
+    const { summary } = await list(studio, project.id);
+    expect(summary).toMatchObject({ clientTotal: 280001, tax: 10000 + 3000, total: 280001 + 13000 }); // sofa 10000.1 → 10000, budget 3000
+    expect((await call(studio, "PATCH", `/api/projects/${project.id}`, { taxRateBps: 5001, version: project.version + 1 })).statusCode).toBe(400);
   });
 
   it("locks the project's currency once any item, even a removed one, has a price", async () => {

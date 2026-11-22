@@ -17,6 +17,8 @@ export const Project = z.object({
   currency: Currency,
   /** Basis points: 3000 is 30%. */
   defaultMarkupBps: z.number().int(),
+  /** Sales tax added on top of taxable items, in basis points (825 is 8.25%; decision 40). */
+  taxRateBps: z.number().int(),
   archivedAt: z.iso.datetime().nullable(),
   /** Send it back with every change; a stale one gets 409. */
   version: z.number().int(),
@@ -34,6 +36,7 @@ const fields = {
   endsOn: z.iso.date().nullable(),
   currency: Currency,
   defaultMarkupBps: z.number().int().min(0).max(100_000),
+  taxRateBps: z.number().int().min(0).max(5000),
 };
 
 const DATE_ORDER = "The end date can't be before the start date.";
@@ -51,6 +54,7 @@ export const CreateProject = z
     endsOn: fields.endsOn.default(null),
     currency: fields.currency.default("USD"),
     defaultMarkupBps: fields.defaultMarkupBps.default(0),
+    taxRateBps: fields.taxRateBps.default(0),
   })
   .refine(datesInOrder, { message: DATE_ORDER, path: ["endsOn"] });
 export type CreateProject = z.input<typeof CreateProject>;

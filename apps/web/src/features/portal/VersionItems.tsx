@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ImageOff } from "lucide-react";
 import type { Decision, Snapshot, SnapshotItem, Version } from "@setti/contracts";
-import { formatMoney, formatQuantity } from "../../shared/format";
+import { formatMoney, formatPercent, formatQuantity } from "../../shared/format";
 import { TYPES } from "../../shared/itemTypes";
 import { Card, Dot } from "../../shared/ui";
 
@@ -16,7 +16,7 @@ export function VersionItems({ snapshot, imageUrl, aside }: {
     <Card>
       <ul className="divide-y divide-line">
         {snapshot.items.map((item) => (
-          <li key={item.itemId} id={`item-${item.itemId}`} className="flex flex-wrap items-start gap-3 px-4 py-4 sm:flex-nowrap">
+          <li key={item.itemId} id={`item-${item.itemId}`} className="flex flex-wrap items-start gap-3 px-4 py-4 lg:flex-nowrap">
             {item.images[0] ? (
               <img src={imageUrl(item.images[0].position)} alt="" className="h-16 w-16 shrink-0 rounded-ui border border-line object-cover" />
             ) : (
@@ -36,20 +36,42 @@ export function VersionItems({ snapshot, imageUrl, aside }: {
                 <p className="mt-0.5 text-[13px] text-muted">{item.rooms.map((room) => `${room.name ?? "No room"} ${formatQuantity(room.quantity)}`).join(" · ")}</p>
               )}
               <Details text={[item.description, ...Object.values(item.details), ...item.specs.map((spec) => `${spec.label}: ${spec.value}`)].filter(Boolean).join(" · ")} />
-              <p className="mt-1 font-medium tabular-nums">{money(item.lineTotal)}</p>
+              <p className="mt-1 tabular-nums">
+                <span className="font-medium">{money(item.total)}</span>
+                {item.tax > 0 && <span className="text-[13px] text-muted"> including {money(item.tax)} tax</span>}
+              </p>
+              <PaymentLine payment={item.payment} money={money} />
             </div>
-            {aside && <div className="w-full sm:w-64 sm:shrink-0">{aside(item)}</div>}
+            {aside && <div className="w-full lg:w-64 lg:shrink-0">{aside(item)}</div>}
           </li>
         ))}
       </ul>
+      {snapshot.tax > 0 && (
+        <dl className="flex flex-wrap justify-end gap-x-5 gap-y-1 border-t border-line px-4 py-3 text-[13px] tabular-nums">
+          <div><dt className="inline text-muted">Subtotal </dt><dd className="inline">{money(snapshot.subtotal)}</dd></div>
+          <div><dt className="inline text-muted">Tax </dt><dd className="inline">{money(snapshot.tax)}</dd></div>
+          <div><dt className="inline text-muted">Total </dt><dd className="inline font-medium">{money(snapshot.total)}</dd></div>
+        </dl>
+      )}
       {snapshot.removed.length > 0 && (
         <div className="border-t border-line px-4 py-3 text-[13px] text-muted">
           <p className="font-medium text-ink">Removed since version {snapshot.basedOn}</p>
-          {snapshot.removed.map((item) => <p key={item.itemId}>{item.name} · was {money(item.lineTotal)}</p>)}
+          {snapshot.removed.map((item) => <p key={item.itemId}>{item.name} · was {money(item.total)}</p>)}
         </div>
       )}
     </Card>
   );
+}
+
+/** How the item is paid: a product's hold, or the parts of its schedule. Versions sent before payments have none. */
+function PaymentLine({ payment, money }: { payment: SnapshotItem["payment"]; money: (cents: number) => string }) {
+  if (!payment) return null;
+  const text = payment.method === "hold"
+    ? "Paid in full: held after signing, charged when it's ordered."
+    : payment.nodes.length === 1
+      ? `${payment.nodes[0]!.label}: paid when the studio requests it.`
+      : `Paid in parts as the studio requests them: ${payment.nodes.map((node) => `${node.label} ${formatPercent(node.percentBps)} (${money(node.amount)})`).join(" · ")}`;
+  return <p className="mt-0.5 text-[13px] text-muted [overflow-wrap:anywhere]">{text}</p>;
 }
 
 /** How an item compares with the last signed version, so the client knows where to look. */
@@ -60,7 +82,7 @@ function ChangeTag({ change, basedOn }: { change: NonNullable<SnapshotItem["chan
 
 export const approvedTotal = (version: Pick<Version, "snapshot" | "decisions">) => {
   const approved = new Set(version.decisions.filter((decision) => decision.decision === "approved").map((decision) => decision.itemId));
-  return version.snapshot.items.filter((item) => approved.has(item.itemId)).reduce((sum, item) => sum + item.lineTotal, 0);
+  return version.snapshot.items.filter((item) => approved.has(item.itemId)).reduce((sum, item) => sum + item.total, 0);
 };
 
 export function DecisionBadge({ decision }: { decision: Decision | undefined }) {

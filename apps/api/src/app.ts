@@ -9,8 +9,9 @@ import { registerAuthHandler } from "./shared/auth/index.js";
 import { studioRoutes } from "./modules/studio/index.js";
 import { libraryRoutes } from "./modules/library/index.js";
 import { beforeProjectUpdate, projectRoutes } from "./modules/projects/index.js";
-import { currencyLock, itemRoutes } from "./modules/items/index.js";
+import { beforeItemUpdate, currencyLock, itemRoutes } from "./modules/items/index.js";
 import { portalRoutes } from "./modules/portal/index.js";
+import { keepPartsWithMoney, paymentRoutes } from "./modules/payments/index.js";
 
 export async function buildApp() {
   const app = Fastify({
@@ -43,8 +44,10 @@ export async function buildApp() {
   await app.register(projectRoutes);
   await app.register(itemRoutes);
   await app.register(portalRoutes);
-  // Checks that modules further right put on project changes (DESIGN 6.3, rule 3a).
+  await app.register(paymentRoutes);
+  // Checks that modules further right put on changes to the ones on their left (DESIGN 6.3, rule 3a).
   beforeProjectUpdate(currencyLock);
+  beforeItemUpdate(keepPartsWithMoney);
 
   return app;
 }

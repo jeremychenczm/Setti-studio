@@ -126,6 +126,20 @@ export interface ClientViewer {
   contactId: string;
 }
 
+/** The studio's own team never acts as its client: deciding, signing or paying (decisions 23, 52). */
+export async function refuseStudioMembers(client: ClientViewer) {
+  const [member] = await db.select({ id: studioMembers.id }).from(studioMembers)
+    .where(and(eq(studioMembers.userId, client.userId), eq(studioMembers.organizationId, client.studioId)));
+  if (member) throw forbidden("studio_member", "You're on this studio's team, so you can't act as its client here.");
+}
+
+/** For what only the client may do (pay, save a payment method): requireClient, and never a studio member. */
+export async function requireActingClient(request: FastifyRequest, projectId: string): Promise<ClientViewer> {
+  const client = await requireClient(request, projectId);
+  await refuseStudioMembers(client);
+  return client;
+}
+
 /** The only way portal routes learn who the client is: live access to this project, or 404. */
 export async function requireClient(request: FastifyRequest, projectId: string): Promise<ClientViewer> {
   const user = await currentUser(request);

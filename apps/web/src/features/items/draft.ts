@@ -1,4 +1,4 @@
-import { toMilli, type CreateItem, type Item, type ItemType, type Spec, type Unit, type UpdateItem } from "@setti/contracts";
+import { DEFAULT_PAYMENT_TERMS, taxableByDefault, toMilli, type CreateItem, type Item, type ItemType, type PaymentNodeInput, type Spec, type Unit, type UpdateItem } from "@setti/contracts";
 import { hasCost } from "../../shared/itemTypes";
 
 /**
@@ -16,6 +16,15 @@ export interface Draft {
   price: string;
   details: Record<string, string>;
   specs: Spec[];
+  taxable: boolean;
+  /** The payment schedule as typed; `key` is kept for parts that already exist. Products don't edit theirs. */
+  terms: DraftNode[];
+}
+
+export interface DraftNode {
+  key?: string;
+  label: string;
+  percent: string;
 }
 
 export const DETAIL_FIELDS: Record<ItemType, Array<{ key: string; label: string; type?: "url" }>> = {
@@ -37,6 +46,8 @@ export function newDraft(type: ItemType, defaultMarkupBps: number): Draft {
     cost: "", markup: hasCost(type) ? percent(defaultMarkupBps) : "", price: "",
     details: Object.fromEntries(DETAIL_FIELDS[type].map((field) => [field.key, ""])),
     specs: [],
+    taxable: taxableByDefault(type),
+    terms: DEFAULT_PAYMENT_TERMS[type].map((node) => ({ key: node.key, label: node.label, percent: percent(node.percentBps) })),
   };
 }
 
@@ -47,8 +58,25 @@ export function draftFrom(item: Item): Draft {
     cost: dollars(item.unitCost), markup: percent(item.markupBps), price: dollars(item.unitPrice),
     details: { ...(item.details as Record<string, string>) },
     specs: item.specs,
+    taxable: item.taxable,
+    terms: item.payment.nodes.map((node) => ({ key: node.key, label: node.label, percent: percent(node.percentBps) })),
   };
 }
+
+/** The schedule to save, in basis points; the server checks it adds up to 100%. */
+export const termsOf = (draft: Draft): PaymentNodeInput[] =>
+  draft.terms.map((node) => ({ ...(node.key && { key: node.key }), label: node.label.trim(), percentBps: bpsFrom(node.percent) ?? 0 }));
+
+/** What's wrong with the schedule as typed, in the words the dialog shows; null when it can be saved. */
+export function termsProblem(draft: Draft): string | null {
+  if (draft.terms.some((node) => node.label.trim() === "")) return "Name every part of the payment schedule.";
+  if (draft.terms.some((node) => (bpsFrom(node.percent) ?? 0) <= 0)) return "Give every part of the payment schedule a percentage above 0.";
+  const total = termsOf(draft).reduce((sum, node) => sum + node.percentBps, 0);
+  return total === 10000 ? null : `The payment schedule adds up to ${total / 100}%. It needs to add up to 100%.`;
+}
+
+const sameTerms = (a: PaymentNodeInput[], b: PaymentNodeInput[]) =>
+  JSON.stringify(a.map((node) => [node.key ?? null, node.label, node.percentBps])) === JSON.stringify(b.map((node) => [node.key ?? null, node.label, node.percentBps]));
 
 const placementsOf = (draft: Draft) => draft.rooms.map((room) => ({ areaId: room.areaId, quantity: Number(room.quantity) }));
 const specsOf = (draft: Draft) => draft.specs.filter((spec) => spec.label.trim() !== "");
@@ -56,13 +84,15 @@ const specsOf = (draft: Draft) => draft.specs.filter((spec) => spec.label.trim()
 export function createBody(draft: Draft): CreateItem {
   const common = {
     name: draft.name, description: draft.description, unit: draft.unit,
-    placements: placementsOf(draft), specs: specsOf(draft), unitPrice: centsFrom(draft.price),
+    placements: placementsOf(draft), specs: specsOf(draft), unitPrice: centsFrom(draft.price), taxable: draft.taxable,
   };
+  // Left at the type's default, the schedule isn't sent; the API stores the default for the item.
+  const paymentTerms = sameTerms(termsOf(draft), DEFAULT_PAYMENT_TERMS[draft.type]) ? undefined : termsOf(draft);
   switch (draft.type) {
     case "product": return { type: "product", ...common, unitCost: centsFrom(draft.cost), details: draft.details };
-    case "work": return { type: "work", ...common, unitCost: centsFrom(draft.cost), details: draft.details };
-    case "service": return { type: "service", ...common };
-    case "allowance": return { type: "allowance", ...common };
+    case "work": return { type: "work", ...common, paymentTerms, unitCost: centsFrom(draft.cost), details: draft.details };
+    case "service": return { type: "service", ...common, paymentTerms };
+    case "allowance": return { type: "allowance", ...common, paymentTerms };
   }
 }
 
@@ -79,5 +109,7 @@ export function changesFrom(draft: Draft, opened: Item): Omit<UpdateItem, "versi
   if (!same(placements.map((p) => [p.areaId, toMilli(p.quantity)]), opened.placements.map((p) => [p.areaId, toMilli(p.quantity)]))) changes.placements = placements;
   if (!same(specsOf(draft), opened.specs)) changes.specs = specsOf(draft);
   if (!same(draft.details, opened.details)) changes.details = draft.details;
+  if (draft.taxable !== opened.taxable) changes.taxable = draft.taxable;
+  if (draft.type !== "product" && !sameTerms(termsOf(draft), opened.payment.nodes)) changes.paymentTerms = termsOf(draft);
   return changes;
 }

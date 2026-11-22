@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, max, sql } from "drizzle-orm";
-import { Snapshot, type Decision, type Item, type SnapshotItem, type Version, type VersionStatus, type VersionSummary } from "@setti/contracts";
+import { parseSnapshot, type Snapshot, type Decision, type Item, type SnapshotItem, type Version, type VersionStatus, type VersionSummary } from "@setti/contracts";
 import { db } from "../../shared/db/client.js";
 import { buffer } from "node:stream/consumers";
 import { badRequest, conflict, notFound } from "../../shared/errors.js";
@@ -43,6 +43,9 @@ export function snapshotItem(item: Item, images: SnapshotItem["images"]): Omit<S
     specs: item.specs.map((spec) => ({ label: spec.label, value: spec.value })),
     details: Object.fromEntries(CLIENT_DETAILS[item.type].filter((key) => details[key]).map((key) => [key, details[key]!])),
     images,
+    tax: item.tax!,
+    total: item.total!,
+    payment: { method: item.payment.method, nodes: item.payment.nodes.map((node) => ({ key: node.key, label: node.label, percentBps: node.percentBps, amount: node.amount! })) },
   };
 }
 
@@ -70,7 +73,7 @@ export const toSummary = (row: VersionRow): VersionSummary => ({
 });
 
 /** The version without its decisions and receipt (see signing.ts for the whole thing). */
-export const toVersion = (row: VersionRow): Omit<Version, "decisions" | "signature"> => ({ ...toSummary(row), snapshot: Snapshot.parse(JSON.parse(row.snapshot)), revision: row.revision });
+export const toVersion = (row: VersionRow): Omit<Version, "decisions" | "signature"> => ({ ...toSummary(row), snapshot: parseSnapshot(row.snapshot), revision: row.revision });
 
 /** A project's version by number, for whichever side has already been allowed into the project. */
 export async function versionRow(studioId: string, projectId: string, number: number) {
@@ -149,7 +152,7 @@ export async function sendVersion(studioId: string, projectId: string, userId: s
         return { ...item, change };
       });
       const removed = before.filter((item) => !sent.some((entry) => entry.itemId === item.itemId))
-        .map((item) => ({ itemId: item.itemId, name: item.name, lineTotal: item.lineTotal }));
+        .map((item) => ({ itemId: item.itemId, name: item.name, lineTotal: item.lineTotal, total: item.total }));
       const [basisSignature] = basis
         ? await tx.select({ decisions: portalSignatures.decisions, signerId: portalSignatures.signerId }).from(portalSignatures).where(eq(portalSignatures.versionId, basis.id))
         : [];
@@ -158,9 +161,11 @@ export async function sendVersion(studioId: string, projectId: string, userId: s
       const [last] = await tx.select({ value: max(portalVersions.number) }).from(portalVersions).where(eq(portalVersions.projectId, projectId));
       const number = (last?.value ?? 0) + 1;
       const sentAt = new Date();
-      const total = snapshotItems.reduce((sum, item) => sum + item.lineTotal, 0);
+      const subtotal = snapshotItems.reduce((sum, item) => sum + item.lineTotal, 0);
+      const tax = snapshotItems.reduce((sum, item) => sum + item.tax, 0);
+      const total = subtotal + tax;
       const snapshot: Snapshot = {
-        format: 1, projectName: project.name, currency: project.currency, number, sentAt: sentAt.toISOString(), total, items: snapshotItems,
+        format: 2, projectName: project.name, currency: project.currency, number, sentAt: sentAt.toISOString(), subtotal, tax, total, items: snapshotItems,
         basedOn: basis?.number ?? null, removed,
       };
       const text = canonicalJson(snapshot);

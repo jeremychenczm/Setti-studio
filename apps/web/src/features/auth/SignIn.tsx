@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { Field, Input } from "../../shared/ui";
 import { AuthLayout } from "./AuthLayout";
 import { signIn } from "./api";
@@ -7,11 +7,14 @@ import { signIn } from "./api";
 export function SignIn() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  // Back to where sign-in interrupted (a page in this app only: "/…", never "//other.site").
+  const next = useSearchParams()[0].get("next");
+  const destination = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
   const mutation = useMutation({
     mutationFn: signIn,
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["me"] });
-      navigate("/");
+      navigate(destination);
     },
   });
 

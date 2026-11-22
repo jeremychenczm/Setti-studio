@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { studios } from "../../shared/auth/schema.js";
 import { projects } from "../projects/schema.js";
 
@@ -34,6 +34,10 @@ export const items = pgTable("items", {
   /** Type-specific fields, checked against the type's schema in contracts. */
   details: jsonb("details").notNull().default({}),
   specs: jsonb("specs").notNull().default([]),
+  /** Whether the project's tax rate applies (decision 40). */
+  taxable: boolean("taxable").notNull(),
+  /** The payment schedule (contracts PaymentTerms, every part with its key; decision 41). A product has none: it's paid in full with a hold. */
+  paymentTerms: jsonb("payment_terms"),
   removedAt: at("removed_at"),
   version: integer("version").notNull().default(1),
   createdAt: at("created_at").notNull().defaultNow(),
@@ -42,6 +46,9 @@ export const items = pgTable("items", {
   index("items_project_idx").on(t.projectId, t.createdAt),
   check("items_type_valid", sql`${t.type} IN ('product', 'work', 'service', 'allowance')`),
   check("items_cost_only_for_goods", sql`${t.type} IN ('product', 'work') OR ${t.unitCostCents} IS NULL`),
+  // A product is paid in full with a hold; its schedule is fixed.
+  check("items_product_terms_fixed", sql`${t.type} <> 'product' OR ${t.paymentTerms} IS NULL`),
+  check("items_terms_stored", sql`${t.type} = 'product' OR ${t.paymentTerms} IS NOT NULL`),
   check("items_amounts_not_negative", sql`coalesce(${t.unitCostCents}, 0) >= 0 AND coalesce(${t.unitPriceCents}, 0) >= 0`),
 ]);
 

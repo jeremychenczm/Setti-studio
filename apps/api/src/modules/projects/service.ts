@@ -18,6 +18,7 @@ const toProject = (row: Row): Project => ({
   endsOn: row.endsOn,
   currency: row.currency as Currency,
   defaultMarkupBps: row.defaultMarkupBps,
+  taxRateBps: row.taxRateBps,
   archivedAt: row.archivedAt?.toISOString() ?? null,
   version: row.version,
   createdAt: row.createdAt.toISOString(),

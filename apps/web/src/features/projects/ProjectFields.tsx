@@ -4,7 +4,7 @@ import { Currency, type Project } from "@setti/contracts";
 import { dateRange } from "../../shared/format";
 import { Field, Input, Label, RangeCalendar, Select, Textarea, type DayRange } from "../../shared/ui";
 
-type Details = Pick<Project, "name" | "clientName" | "scope" | "currency" | "defaultMarkupBps">;
+type Details = Pick<Project, "name" | "clientName" | "scope" | "currency" | "defaultMarkupBps" | "taxRateBps">;
 
 /** Name, client, scope and pricing defaults: the fields of both the new-project and the edit-details dialogs. */
 export function DetailFields({ project }: { project?: Details }) {
@@ -28,6 +28,9 @@ export function DetailFields({ project }: { project?: Details }) {
         <Field label="Default markup (%)" hint="Applied when an item gets a cost but no price.">
           <Input name="defaultMarkup" type="number" min={0} max={1000} step={0.1} required defaultValue={(project?.defaultMarkupBps ?? 0) / 100} />
         </Field>
+        <Field label="Sales tax (%)" hint="Added to items marked taxable.">
+          <Input name="taxRate" type="number" min={0} max={50} step={0.01} required defaultValue={(project?.taxRateBps ?? 0) / 100} />
+        </Field>
       </div>
     </>
   );
@@ -39,6 +42,7 @@ export const readDetails = (form: FormData): Details => ({
   scope: String(form.get("scope")),
   currency: Currency.parse(form.get("currency")),
   defaultMarkupBps: Math.round(Number(form.get("defaultMarkup")) * 100),
+  taxRateBps: Math.round(Number(form.get("taxRate")) * 100),
 });
 
 /** Only the fields edited since the form opened, so a save never re-sends (and overwrites) the others. */

@@ -1,11 +1,11 @@
 import type { FastifyRequest } from "fastify";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
-import { Decision, SIGN_STATEMENT, type DecisionInput, type Signature, type SignInput, type Version, type VersionSummary } from "@setti/contracts";
-import { studioMembers, users } from "../../shared/auth/index.js";
+import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
+import { Decision, SIGN_STATEMENT, type DecisionInput, type Signature, type SignInput, type Snapshot, type Version, type VersionSummary } from "@setti/contracts";
+import { users } from "../../shared/auth/index.js";
 import { db } from "../../shared/db/client.js";
-import { badRequest, conflict, forbidden, notFound } from "../../shared/errors.js";
+import { badRequest, conflict, notFound } from "../../shared/errors.js";
 import { contactsByIds } from "../contacts/index.js";
-import type { ClientViewer } from "./access.js";
+import { refuseStudioMembers, type ClientViewer } from "./access.js";
 import { portalDecisions, portalSignatures, portalVersions } from "./schema.js";
 import { canonicalJson, sha256, toSummary, toVersion, versionRow } from "./versions.js";
 
@@ -30,6 +30,24 @@ const toSignature = (row: typeof portalSignatures.$inferSelect): Signature => ({
   ip: row.ip, userAgent: row.userAgent, snapshotHash: row.snapshotHash, decisions: JSON.parse(row.decisions) as Decision[], receiptHash: row.receiptHash,
 });
 
+export interface SignedVersion {
+  number: number;
+  snapshot: Snapshot;
+  /** Items the client approved in it (the frozen decisions of its receipt). */
+  approved: Set<string>;
+}
+
+/** What payments collect against (decision 47): the project's latest signed version and what the client approved in it. */
+export async function latestSigned(studioId: string, projectId: string): Promise<SignedVersion | null> {
+  const [row] = await db.select().from(portalVersions)
+    .where(and(eq(portalVersions.studioId, studioId), eq(portalVersions.projectId, projectId), eq(portalVersions.status, "signed")))
+    .orderBy(desc(portalVersions.number)).limit(1);
+  if (!row) return null;
+  const [signature] = await db.select({ decisions: portalSignatures.decisions }).from(portalSignatures).where(eq(portalSignatures.versionId, row.id));
+  const decisions = JSON.parse(signature!.decisions) as Decision[];
+  return { number: row.number, snapshot: toVersion(row).snapshot, approved: new Set(decisions.filter((decision) => decision.decision === "approved").map((decision) => decision.itemId)) };
+}
+
 /** What a client may open: versions waiting for them and signed ones, never withdrawn drafts. */
 export async function clientVersionRow(client: ClientViewer, number: number) {
   const row = await versionRow(client.studioId, client.projectId, number);
@@ -42,13 +60,6 @@ export async function clientVersions(client: ClientViewer): Promise<VersionSumma
     .where(and(eq(portalVersions.studioId, client.studioId), eq(portalVersions.projectId, client.projectId), ne(portalVersions.status, "withdrawn")))
     .orderBy(sql`${portalVersions.number} DESC`);
   return rows.map(toSummary);
-}
-
-/** The studio's own team never decides or signs as its client (decision 23). */
-async function refuseStudioMembers(client: ClientViewer) {
-  const [member] = await db.select({ id: studioMembers.id }).from(studioMembers)
-    .where(and(eq(studioMembers.userId, client.userId), eq(studioMembers.organizationId, client.studioId)));
-  if (member) throw forbidden("studio_member", "You're on this studio's team, so you can't approve its work as the client.");
 }
 
 /** The receipt's seal, from fields both sides can read: anyone holding the receipt can recompute it. */

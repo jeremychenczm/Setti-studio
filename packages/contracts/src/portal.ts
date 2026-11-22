@@ -55,7 +55,7 @@ export type PortalProject = z.infer<typeof PortalProject>;
  * One item as the client sees it in a version: a whitelist, so nothing the studio keeps private
  * (cost, markup, profit, supplier links, SKUs, contractors) can slip in when items gain fields.
  */
-export const SnapshotItem = z.strictObject({
+const snapshotItemFields = {
   itemId: z.uuid(),
   /** The item's version when sent: a later change shows as "Changed since Vn". */
   itemVersion: z.number().int(),
@@ -74,24 +74,74 @@ export const SnapshotItem = z.strictObject({
   images: z.array(z.strictObject({ position: z.number().int(), sha256: z.string() })),
   /** Against the last signed version (`basedOn`): new, changed or the same; null when there is none. */
   change: z.enum(["new", "changed", "same"]).nullable(),
+};
+
+/** One part of an item's payment schedule as agreed: its share of the item's total, to the cent. */
+export const SnapshotPaymentNode = z.strictObject({ key: z.string(), label: z.string(), percentBps: z.number().int(), amount: z.number().int() });
+export type SnapshotPaymentNode = z.infer<typeof SnapshotPaymentNode>;
+
+export const SnapshotItem = z.strictObject({
+  ...snapshotItemFields,
+  tax: z.number().int(),
+  /** Line total + tax. */
+  total: z.number().int(),
+  /** How the item is paid and its schedule (decision 41). Null in versions sent before payments existed (format 1). */
+  payment: z.strictObject({ method: z.enum(["hold", "request"]), nodes: z.array(SnapshotPaymentNode) }).nullable(),
 });
 export type SnapshotItem = z.infer<typeof SnapshotItem>;
 
-/** The whole version as sent. Stored as canonical JSON text; its SHA-256 is the version's hash. */
-export const Snapshot = z.strictObject({
-  format: z.literal(1),
+const snapshotFields = {
   projectName: z.string(),
   currency: z.string(),
   number: z.number().int(),
   sentAt: z.iso.datetime(),
-  total: z.number().int(),
-  items: z.array(SnapshotItem),
   /** The signed version this one was compared with (decision 28). */
   basedOn: z.number().int().nullable(),
-  /** Items in `basedOn` that this version no longer has. */
-  removed: z.array(z.strictObject({ itemId: z.uuid(), name: z.string(), lineTotal: z.number().int() })),
+};
+const removedFormat1 = z.strictObject({ itemId: z.uuid(), name: z.string(), lineTotal: z.number().int() });
+
+/**
+ * The whole version as sent. Stored as canonical JSON text; its SHA-256 is the version's hash.
+ * Format 2 (M4) adds tax and payment schedules; `total` includes tax.
+ */
+export const Snapshot = z.strictObject({
+  format: z.union([z.literal(1), z.literal(2)]),
+  ...snapshotFields,
+  /** Line totals before tax. */
+  subtotal: z.number().int(),
+  tax: z.number().int(),
+  total: z.number().int(),
+  items: z.array(SnapshotItem),
+  /** Items in `basedOn` that this version no longer has, with the total the client saw. */
+  removed: z.array(removedFormat1.extend({ total: z.number().int() })),
 });
 export type Snapshot = z.infer<typeof Snapshot>;
+
+/** How versions sent before M4 were stored: no tax, no schedule, `total` before tax. */
+const SnapshotFormat1 = z.strictObject({
+  format: z.literal(1),
+  ...snapshotFields,
+  total: z.number().int(),
+  items: z.array(z.strictObject(snapshotItemFields)),
+  removed: z.array(removedFormat1),
+});
+
+/**
+ * Read a stored snapshot (the text that was hashed). A format-1 one reads as untaxed with no payment
+ * schedule, so it can be shown and compared but never collected (decision 47).
+ */
+export function parseSnapshot(text: string): Snapshot {
+  const raw = JSON.parse(text) as { format?: unknown };
+  if (raw.format !== 1) return Snapshot.parse(raw);
+  const old = SnapshotFormat1.parse(raw);
+  return {
+    ...old,
+    subtotal: old.total,
+    tax: 0,
+    items: old.items.map((item) => ({ ...item, tax: 0, total: item.lineTotal, payment: null })),
+    removed: old.removed.map((item) => ({ ...item, total: item.lineTotal })),
+  };
+}
 
 export const VersionStatus = z.enum(["pending", "signed", "withdrawn"]);
 export type VersionStatus = z.infer<typeof VersionStatus>;

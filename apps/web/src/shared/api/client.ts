@@ -15,12 +15,12 @@ const send = (input: string, init: RequestInit) =>
   });
 
 /** Call the API and parse the answer with the contract's schema. The browser sends the session cookie. */
-export async function api<T extends z.ZodType>(path: string, schema: T, options: { method?: string; body?: unknown } = {}): Promise<z.infer<T>> {
+export async function api<T extends z.ZodType>(path: string, schema: T, options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<z.infer<T>> {
   const hasBody = options.body !== undefined;
   const response = await send(`/api${path}`, {
     method: options.method ?? "GET",
     credentials: "include",
-    headers: hasBody ? { "content-type": "application/json" } : undefined,
+    headers: { ...(hasBody && { "content-type": "application/json" }), ...options.headers },
     body: hasBody ? JSON.stringify(options.body) : undefined,
   });
   return answer(response, schema);
